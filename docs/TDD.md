@@ -178,4 +178,4 @@ dataset stats, history trend, HTML reports — on top of all v1 coverage.
 | TC-B1 | within limits | ok=True |
 | TC-B2 | wall+case-latency+pass-rate violated | 3 violations, report renders |
 
-**Total: 66 tests.**
+**Total: 72 tests.**

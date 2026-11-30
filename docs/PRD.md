@@ -1,4 +1,4 @@
-# PRD — Agent Evals (v4)
+# PRD — Agent Evals (v4.1)
 
 v3 aligns the harness with production eval platforms (LangSmith, Braintrust,
 MLflow, AWS calibrated-agent-evaluation, Arize): offline experiments,
@@ -137,7 +137,26 @@ max_mean_latency_ms, min_pass_rate)` → violations list; CLI flags
 --min-pass-rate` — violations fail the run (exit 1) alongside
 pass_threshold. `--judge keyword|mock` selects judge backend.
 
-## 7. Production mapping (updated)
+## 7. HTTP API (`api.py`)
+
+Stdlib `ThreadingHTTPServer` + JSON router — the whole eval surface over
+HTTP with a live OpenAPI 3 spec at `/openapi.json`.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /healthz` `/openapi.json` | health + spec |
+| `GET /v1/datasets` | builtin datasets + stats |
+| `POST /v1/run` | run dataset (builtin/path/inline cases), tag/split/workers/threshold |
+| `POST /v1/compare` | diff vs baseline snapshot |
+| `POST /v1/online/ingest` `GET /v1/online/status` | production trace scoring + status |
+| `POST /v1/labels` `GET /v1/calibrate` | human labels + judge↔human kappa |
+| `GET/POST /v1/experiments` `POST .../runs` `GET .../compare` | experiment registry |
+
+`EvalAPI` holds shared state (`api-state/`): OnlineEvaluator with
+persistent windows, ExperimentStore, append-only labels.jsonl.
+CLI: `python -m evals serve --port 8080`.
+
+## 8. Production mapping (updated)
 
 | Component | Production equivalent |
 |---|---|
@@ -151,3 +170,4 @@ pass_threshold. `--judge keyword|mock` selects judge backend.
 | `llm_judges` | real judge calls: Anthropic API, OpenAI-compatible endpoints (LiteLLM/Ollama/vLLM/Bedrock proxy) |
 | `session` metric | multi-turn thread evals (LangSmith threads) |
 | `budgets` | SLO gates: latency/cost/pass-rate floors on every run |
+| `api.py` | FastAPI-style service surface (stdlib); swap handler for FastAPI/Starlette in prod |

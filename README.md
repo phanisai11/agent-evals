@@ -45,6 +45,8 @@ PYTHONPATH=src python -m pytest tests -q   # 48 tests
   Bedrock proxy), stdlib HTTP, env keys, robust grade parsing.
 - **Multi-turn sessions** — `session` metric: per-turn specs reuse all
   metrics, `_history` context carry, partial credit.
+- **HTTP API** — `evals serve`: full eval surface over JSON REST with a
+  live OpenAPI 3 spec; online ingest, labels, calibration, experiments.
 - **Budget gates** — `--max-wall-ms`, `--max-case-latency-ms`,
   `--max-mean-latency-ms`, `--min-pass-rate` fail runs on SLO breach.
 - **Dataset flywheel** — `mine` promotes failed/low-scoring cases into

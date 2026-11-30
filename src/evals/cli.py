@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 from pathlib import Path
 
 from .annotations import calibrate, consensus_labels, labels_from_run, \
@@ -145,6 +146,12 @@ def main(argv=None) -> int:
     m.add_argument("--out", type=Path, required=True)
     m.add_argument("--json", action="store_true")
 
+    sv = sub.add_parser("serve", help="start the eval HTTP API")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8080)
+    sv.add_argument("--state-dir", default="api-state")
+    sv.add_argument("--sample-rate", type=float, default=0.1)
+
     e = sub.add_parser("exp", help="experiment registry")
     esub = e.add_subparsers(dest="exp_cmd", required=True)
     ec = esub.add_parser("create")
@@ -235,6 +242,19 @@ def main(argv=None) -> int:
         n = export_candidates(cands, args.out)
         print(json.dumps({"mined": n, "out": str(args.out)}, indent=2)
               if args.json else f"mined {n} cases → {args.out}")
+        return 0
+
+    if args.cmd == "serve":
+        from .api import serve
+        server = serve(host=args.host, port=args.port,
+                       state_dir=args.state_dir,
+                       sample_rate=args.sample_rate)
+        print(f"eval API → http://{args.host}:{server.server_port} "
+              f"(openapi: /openapi.json, state: {args.state_dir})")
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            server.shutdown()
         return 0
 
     if args.cmd == "exp":

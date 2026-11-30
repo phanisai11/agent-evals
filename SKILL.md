@@ -43,7 +43,8 @@ PYTHONPATH=src python -m evals mine <dataset> --out mined.jsonl   # failures→c
 PYTHONPATH=src python -m evals exp create NAME <dataset> --version N --config '{}'
 PYTHONPATH=src python -m evals exp record NAME run.json --label v2
 PYTHONPATH=src python -m evals exp compare NAME                  # A/B table
-PYTHONPATH=src python -m pytest tests -q                     # 66 tests
+PYTHONPATH=src python -m evals serve --port 8080                 # HTTP API + OpenAPI
+PYTHONPATH=src python -m pytest tests -q                     # 72 tests
 ```
 
 ## Dataset format
@@ -84,4 +85,4 @@ PYTHONPATH=src python -m pytest tests -q                     # 66 tests
 - For agent systems, write `trajectory` cases — output-only metrics miss
   wrong-tool/wrong-order failures.
 - Rubric judges need literal `must mention:`/`must not:` criteria.
-- After changes: `pytest tests -q` (66 tests) must stay green.
+- After changes: `pytest tests -q` (72 tests) must stay green.

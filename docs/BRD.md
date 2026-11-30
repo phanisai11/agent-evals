@@ -74,7 +74,7 @@ a system an FDE would actually deploy:
   `_history` context carry, partial credit
 - `budgets.py` + CLI flags — wall/case/mean-latency + min-pass-rate gates
 - `--judge keyword|mock` backend selection
-- 5th builtin dataset (`session-demo`); 66 tests
+- 5th builtin dataset (`session-demo`); 72 tests
 
 **Unchanged**: dataset schema core, metrics, judge seam, tracing,
 baseline/compare verdicts, CLI exit-code contract.

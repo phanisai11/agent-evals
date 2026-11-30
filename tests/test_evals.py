@@ -701,3 +701,109 @@ def test_budgets():
                         max_case_latency_ms=500, min_pass_rate=0.95)
     assert bad["ok"] is False and len(bad["violations"]) == 3
     assert "VIOLATED" in budget_report(bad)
+
+
+# -- v4: HTTP API / OpenAPI ---------------------------------------------------------
+import urllib.request
+
+
+def _api(tmp_path):
+    from evals.api import EvalAPI, make_handler
+    from http.server import ThreadingHTTPServer
+    import threading
+    api = EvalAPI(state_dir=tmp_path / "api-state")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(api))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_port}"
+
+
+def _req(url, method="GET", body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        url, data=data, method=method,
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read())
+
+
+def test_api_health_and_openapi(tmp_path):
+    srv, base = _api(tmp_path)
+    try:
+        assert _req(base + "/healthz") == {"ok": True}
+        spec = _req(base + "/openapi.json")
+        assert spec["openapi"].startswith("3.")
+        assert "/v1/run" in spec["paths"]
+    finally:
+        srv.shutdown()
+
+
+def test_api_run_and_datasets(tmp_path):
+    srv, base = _api(tmp_path)
+    try:
+        ds = _req(base + "/v1/datasets")
+        assert any(d["name"] == "math" for d in ds)
+        res = _req(base + "/v1/run", "POST",
+                   {"dataset": "builtin:math"})
+        assert res["status"] == "completed"
+        assert res["summary"]["pass_rate"] == 1.0
+    finally:
+        srv.shutdown()
+
+
+def test_api_run_inline_cases(tmp_path):
+    srv, base = _api(tmp_path)
+    try:
+        res = _req(base + "/v1/run", "POST", {
+            "dataset": [{"id": "i1", "input": "2+2", "expected": 4,
+                         "metric": "numeric"}],
+            "workers": 2})
+        assert res["results"][0]["passed"] is True
+    finally:
+        srv.shutdown()
+
+
+def test_api_online_ingest_and_labels(tmp_path):
+    srv, base = _api(tmp_path)
+    try:
+        rec = _req(base + "/v1/online/ingest", "POST", {
+            "id": "p1", "input": "q", "actual": "yes",
+            "expected": "yes", "metric": "exact"})
+        # sample_rate default 0.1 in EvalAPI — may be None; either ok
+        assert rec is None or rec["score"] == 1.0
+        st = _req(base + "/v1/online/status")
+        assert "seen" in st
+        lab = _req(base + "/v1/labels", "POST",
+                   {"case_id": "c1", "label": "pass", "annotator": "t"})
+        assert lab["case_id"] == "c1"
+    finally:
+        srv.shutdown()
+
+
+def test_api_experiments(tmp_path):
+    srv, base = _api(tmp_path)
+    try:
+        exps = _req(base + "/v1/experiments")
+        assert exps == []
+        _req(base + "/v1/experiments", "POST",
+             {"name": "e1", "dataset": "math-demo",
+              "dataset_version": 1, "config": {"prompt": "v1"}})
+        res = _req(base + "/v1/run", "POST", {"dataset": "builtin:math"})
+        rec = _req(base + "/v1/experiments/e1/runs", "POST",
+                   {"run": res, "label": "v1"})
+        assert rec["run_id"] == res["run_id"]
+        cmp = _req(base + "/v1/experiments/e1/compare")
+        assert cmp["best"] == "v1"
+    finally:
+        srv.shutdown()
+
+
+def test_api_compare(tmp_path):
+    srv, base = _api(tmp_path)
+    try:
+        res = _req(base + "/v1/run", "POST", {"dataset": "builtin:math"})
+        diff = _req(base + "/v1/compare", "POST", {
+            "baseline": {"run_id": "x", "cases": {}, "summary": {}},
+            "dataset": "builtin:math"})
+        assert diff["verdict"] in ("OK", "NO_CHANGE", "REGRESSION")
+    finally:
+        srv.shutdown()
