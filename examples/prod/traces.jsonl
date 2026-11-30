@@ -1,0 +1,5 @@
+{"id":"p1","input":"kernel: oom-killer invoked","actual":{"top_signature":"out_of_memory","severity":"P1"},"expected":{"top_signature":"out_of_memory"},"metric":"json"}
+{"id":"p2","input":"db deadlock connection refused","actual":{"top_signature":"database_connectivity","severity":"P1"},"expected":{"top_signature":"database_connectivity"},"metric":"json"}
+{"id":"p3","input":"all healthy INFO ok","actual":{"top_signature":"none","severity":"P4"},"expected":{"top_signature":"none"},"metric":"json"}
+{"id":"p4","input":"panic: runtime error","actual":{"top_signature":"crash","severity":"P1"},"expected":{"top_signature":"crash"},"metric":"json"}
+{"id":"p5","input":"POST /api 500 error","actual":{"top_signature":"http_5xx","severity":"P2"},"expected":{"top_signature":"http_5xx"},"metric":"json"}

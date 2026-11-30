@@ -6,13 +6,18 @@ import json
 import sys
 from pathlib import Path
 
+from .annotations import calibrate, consensus_labels, labels_from_run, \
+    load_labels
 from .cases import Dataset
 from .demo_systems import (judge_demo_dataset, math_dataset, math_solve,
                            projection_solve, trajectory_dataset,
                            triage_dataset, triage_solve)
+from .experiments import ExperimentStore
 from .html_report import render_compare_html, render_html
 from .history import record as hist_record, trend as hist_trend
 from .judge import keyword_judge
+from .mining import export_candidates, mine_from_dataset_run
+from .online import OnlineEvaluator
 from .report import (compare, compare_report, load_baseline, report,
                      save_baseline)
 from .runner import EvalRunner
@@ -100,6 +105,53 @@ def main(argv=None) -> int:
     h.add_argument("--dataset", help="filter to one dataset")
     h.add_argument("--json", action="store_true")
 
+    o = sub.add_parser("online", help="score production trace JSONL")
+    o.add_argument("traces", type=Path,
+                   help="JSONL of {id,input,actual,metric?,expected?}")
+    o.add_argument("--sample-rate", type=float, default=0.1)
+    o.add_argument("--state", type=Path,
+                   help="persist evaluator state (rolling windows)")
+    o.add_argument("--seal-baseline", action="store_true",
+                   help="freeze current window as drift baseline")
+    o.add_argument("--json", action="store_true")
+
+    cal = sub.add_parser("calibrate", help="judge-vs-human agreement")
+    cal.add_argument("labels", type=Path,
+                     help="human labels JSONL {case_id,label,annotator}")
+    cal.add_argument("dataset", nargs="?",
+                     help="optional: dataset spec to run for judge labels")
+    cal.add_argument("--baseline", type=Path,
+                     help="or compare against saved run snapshot")
+    cal.add_argument("--json", action="store_true")
+
+    m = sub.add_parser("mine", help="export failed cases as new dataset")
+    m.add_argument("dataset", help="dataset spec (builtin:name or path)")
+    m.add_argument("--include-low", action="store_true")
+    m.add_argument("--score-floor", type=float, default=0.5)
+    m.add_argument("--out", type=Path, required=True)
+    m.add_argument("--json", action="store_true")
+
+    e = sub.add_parser("exp", help="experiment registry")
+    esub = e.add_subparsers(dest="exp_cmd", required=True)
+    ec = esub.add_parser("create")
+    ec.add_argument("name"); ec.add_argument("dataset")
+    ec.add_argument("--version", type=int, default=1)
+    ec.add_argument("--config", default="{}")
+    ec.add_argument("--file", type=Path,
+                    default=Path("experiments.json"))
+    er = esub.add_parser("record")
+    er.add_argument("name"); er.add_argument("run", type=Path,
+                    help="run result JSON (from run --json)")
+    er.add_argument("--label"); er.add_argument("--file", type=Path,
+                    default=Path("experiments.json"))
+    el = esub.add_parser("list")
+    el.add_argument("--file", type=Path, default=Path("experiments.json"))
+    el.add_argument("--json", action="store_true")
+    ex = esub.add_parser("compare")
+    ex.add_argument("name"); ex.add_argument("--file", type=Path,
+                    default=Path("experiments.json"))
+    ex.add_argument("--json", action="store_true")
+
     args = p.parse_args(argv)
 
     if args.cmd == "list":
@@ -113,6 +165,87 @@ def main(argv=None) -> int:
         rows = hist_trend(args.file, args.dataset) if not args.json else \
             json.dumps(hist_trend_rows(args.file, args.dataset), indent=2)
         print(rows)
+        return 0
+
+    if args.cmd == "online":
+        ev = OnlineEvaluator(sample_rate=args.sample_rate,
+                             state_path=args.state)
+        traces = [json.loads(l) for l in args.traces.read_text()
+                  .splitlines() if l.strip()]
+        scored = [ev.ingest(t) for t in traces]
+        scored = [s for s in scored if s]
+        if args.seal_baseline:
+            ev.seal_baseline()
+        out = {"status": "completed", "traces": len(traces),
+               "scored": len(scored), "status_": ev.status(),
+               "alerts": ev.alerts[-10:],
+               "scores": [s["score"] for s in scored]}
+        print(json.dumps(out, indent=2, default=str) if args.json else
+              f"online eval: {len(traces)} traces, {len(scored)} scored\n"
+              f"  {ev.status()}\n"
+              f"  alerts: {len(ev.alerts)}")
+        return 0
+
+    if args.cmd == "calibrate":
+        human_raw = load_labels(args.labels)
+        human = consensus_labels(human_raw)
+        if args.dataset:
+            ds2, solve2 = _load_dataset(args.dataset)
+            runner = EvalRunner(solve2)
+            jrun = runner.run(ds2)
+            judge_labels = labels_from_run(jrun)
+        elif args.baseline:
+            # baseline snapshot has cases{id:{score,passed}} — rebuild labels
+            snap = load_baseline(args.baseline)
+            judge_labels = {cid: ("pass" if v["passed"] else "fail")
+                            for cid, v in snap.get("cases", {}).items()}
+        else:
+            print("calibrate needs --run <dataset> or --baseline <snap>",
+                  file=sys.stderr)
+            return 2
+        result = calibrate(judge_labels, human)
+        print(json.dumps(result, indent=2, default=str) if args.json else
+              f"calibration: {result['verdict']}\n"
+              f"  shared={result['shared']} agreement={result['agreement']} "
+              f"kappa={result['kappa']}\n"
+              f"  disagreements: {len(result['disagreements'])}")
+        return 0
+
+    if args.cmd == "mine":
+        ds3, solve3 = _load_dataset(args.dataset)
+        runner = EvalRunner(solve3)
+        res = runner.run(ds3)
+        cands = mine_from_dataset_run(ds3, res,
+                                      include_low_score=args.include_low,
+                                      score_floor=args.score_floor)
+        n = export_candidates(cands, args.out)
+        print(json.dumps({"mined": n, "out": str(args.out)}, indent=2)
+              if args.json else f"mined {n} cases → {args.out}")
+        return 0
+
+    if args.cmd == "exp":
+        store = ExperimentStore(args.file)
+        if args.exp_cmd == "create":
+            exp = store.create(args.name, args.dataset, args.version,
+                               json.loads(args.config))
+            print(f"created experiment {exp['name']}")
+            return 0
+        if args.exp_cmd == "record":
+            run = json.loads(args.run.read_text())
+            store.record_run(args.name, run, args.label)
+            print(f"recorded run {run.get('run_id')} → {args.name}")
+            return 0
+        if args.exp_cmd == "list":
+            items = store.list()
+            print(json.dumps(items, indent=2) if args.json else
+                  "\n".join(f"{i['name']}: {i['dataset']} v"
+                            f"{i['dataset_version']} ({i['n_runs']} runs)"
+                            for i in items))
+            return 0
+        # compare
+        cmp = store.compare(args.name)
+        print(json.dumps(cmp, indent=2, default=str) if args.json else
+              ExperimentStore.compare_report(cmp))
         return 0
 
     ds, solve = _load_dataset(args.dataset)

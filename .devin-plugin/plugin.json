@@ -1,8 +1,18 @@
 {
   "name": "agent-evals",
-  "version": "2.0.0",
-  "description": "Eval harness skills for agent/LLM systems: trajectory/schema/text metrics, statistical CIs + McNemar significance, parallel workers, tracing, history trends, and HTML reports.",
-  "author": { "name": "phanisai11" },
+  "version": "3.0.0",
+  "description": "Production-grade eval harness skills: offline experiments, online trace scoring with drift alerts, judge calibration, prompt versioning, dataset mining, trajectory/schema metrics, and statistical gates.",
+  "author": {
+    "name": "phanisai11"
+  },
   "license": "MIT",
-  "keywords": ["evals", "testing", "llm", "agents", "regression", "statistics", "devin"]
+  "keywords": [
+    "evals",
+    "testing",
+    "llm",
+    "agents",
+    "regression",
+    "statistics",
+    "devin"
+  ]
 }

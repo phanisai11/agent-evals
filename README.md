@@ -31,6 +31,17 @@ PYTHONPATH=src python -m pytest tests -q   # 48 tests
 - **Runner** — `solve(input, case) -> actual`; parallel workers,
   per-case timeouts, input-hash caching, tag/split filters.
 - **Tracing** — per-case JSONL spans: latency, IO, score, error.
+- **Online evals** — `OnlineEvaluator` scores sampled production traces
+  against rolling baselines with PSI/KS **drift alerts** and restart-safe
+  JSON state.
+- **Judge calibration** — human label files → consensus, percent
+  agreement, **Cohen's kappa**, confusion matrix, CALIBRATED verdict.
+- **Experiments** — named run groups pinning dataset+config; multi-run
+  compare with CIs and best-label detection (prompt/model A/B).
+- **Prompt registry** — immutable prompt versions + `compare_versions`
+  with pairwise McNemar significance.
+- **Dataset flywheel** — `mine` promotes failed/low-scoring cases into
+  new `mined`-tagged datasets with provenance.
 - **History** — append-only run log + ASCII trend sparkline.
 - **Reports** — self-contained HTML for runs and regression compares.
 - **Regression** — `--baseline` snapshots; `compare` → `OK | NO_CHANGE |

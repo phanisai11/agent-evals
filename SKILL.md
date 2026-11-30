@@ -1,6 +1,6 @@
 ---
 name: agent-evals
-description: Run, author, and regression-check eval datasets for agent/LLM systems — trajectory/schema/text metrics, statistical CIs + McNemar, parallel workers, tracing, history, and HTML reports. Use for `evals run|compare|stats|history`, dataset authoring, or eval-gated changes.
+description: Run, author, and regression-check eval datasets for agent/LLM systems — trajectory/schema/text metrics, statistical CIs + McNemar, online production scoring with drift alerts, judge calibration, experiments, prompt versioning, and dataset mining. Use for `evals run|compare|stats|history|online|calibrate|mine|exp`, dataset authoring, or eval-gated changes.
 argument-hint: "<run|compare|stats|history|list> <dataset> [options]"
 allowed-tools:
   - exec
@@ -31,7 +31,15 @@ PYTHONPATH=src python -m evals run <ds> --baseline b.json --trace t.jsonl \
 PYTHONPATH=src python -m evals compare <baseline> <dataset> [--html c.html]
 PYTHONPATH=src python -m evals stats <dataset>               # dataset stats
 PYTHONPATH=src python -m evals history --file h.jsonl        # trend sparkline
-PYTHONPATH=src python -m pytest tests -q                     # 48 tests
+# v3 — production parity
+PYTHONPATH=src python -m evals online traces.jsonl --sample-rate 0.1 \
+    --state oe.json --seal-baseline          # score live traces + drift alerts
+PYTHONPATH=src python -m evals calibrate labels.jsonl <dataset>   # judge↔human kappa
+PYTHONPATH=src python -m evals mine <dataset> --out mined.jsonl   # failures→cases
+PYTHONPATH=src python -m evals exp create NAME <dataset> --version N --config '{}'
+PYTHONPATH=src python -m evals exp record NAME run.json --label v2
+PYTHONPATH=src python -m evals exp compare NAME                  # A/B table
+PYTHONPATH=src python -m pytest tests -q                     # 59 tests
 ```
 
 ## Dataset format
@@ -45,6 +53,7 @@ PYTHONPATH=src python -m pytest tests -q                     # 48 tests
 ```
 
 - `metric`: `exact|contains|regex|json|numeric|set|schema|trajectory|f1|judge|custom`
+- `pass_threshold`: optional per-case override (partial-credit metrics)
 - `trajectory`: expected/actual = tool-call lists `[{"tool","args"}]`;
   tag `ordered` for positional sensitivity; score = call F1.
 - `schema`: expected = `{"required":[], "types":{}, "values":{}}`.
@@ -70,4 +79,4 @@ PYTHONPATH=src python -m pytest tests -q                     # 48 tests
 - For agent systems, write `trajectory` cases — output-only metrics miss
   wrong-tool/wrong-order failures.
 - Rubric judges need literal `must mention:`/`must not:` criteria.
-- After changes: `pytest tests -q` (48 tests) must stay green.
+- After changes: `pytest tests -q` (59 tests) must stay green.

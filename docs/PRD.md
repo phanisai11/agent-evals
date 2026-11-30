@@ -1,139 +1,122 @@
-# PRD — Agent Evals (v2)
+# PRD — Agent Evals (v3)
+
+v3 aligns the harness with production eval platforms (LangSmith, Braintrust,
+MLflow, AWS calibrated-agent-evaluation, Arize): offline experiments,
+online production scoring, judge calibration, drift detection, and the
+dataset flywheel.
 
 ## 1. Architecture
 
 ```
-┌────────────────────────────────────────────────────────────────┐
-│  cases.py     EvalCase/Dataset, splits, JSONL load, stats()     │
-├────────────────────────────────────────────────────────────────┤
-│  metrics.py   exact contains regex json numeric set schema      │
-│              trajectory f1  → [0,1] + per-tag/split aggregate  │
-├────────────────────────────────────────────────────────────────┤
-│  judge.py     rubric_judge · keyword_judge · ensemble_judge     │
-│              pairwise_template_judge · pairwise_judge (debias) │
-│              keyword_pairwise                                  │
-├────────────────────────────────────────────────────────────────┤
-│  stats.py     wilson CI · bootstrap mean CI · mcnemar ·         │
-│              run_stats · compare_stats (paired)                │
-├────────────────────────────────────────────────────────────────┤
-│  runner.py    EvalRunner: ThreadPool workers, per-case          │
-│              timeouts (future.result), input-hash cache,        │
-│              tag/split filters, tracer spans                    │
-├────────────────────────────────────────────────────────────────┤
-│  tracing.py   JSONL spans per case                              │
-│  history.py   append-only run log + ASCII trend sparkline       │
-│  html_report  self-contained HTML run/compare reports           │
-│  report.py    text report · baseline snapshot · compare diff    │
-├────────────────────────────────────────────────────────────────┤
-│  demo_systems triage/math/judge/trajectory builtins + solves     │
-│  cli.py       list|run|compare|stats|history                    │
-└────────────────────────────────────────────────────────────────┘
+OFFLINE                              ONLINE / OPS
+────────                             ──────────
+cases.py ─ datasets/splits/JSONL     online.py ─ OnlineEvaluator
+metrics.py ─ 9 deterministic metrics   sample → score recorded traces
+judge.py ─ pointwise/pairwise/ensemble  rolling window vs baseline
+stats.py ─ Wilson/bootstrap/McNemar     PSI/KS drift → alerts
+runner.py ─ workers/timeouts/cache   drift.py ─ psi + ks_2samp
+tracing.py ─ JSONL spans             annotations.py ─ human labels,
+report.py ─ text/baseline/compare      agreement, kappa, calibration
+experiments.py ─ named run groups    mining.py ─ failures → dataset
+prompts.py ─ version registry +       candidates (flywheel)
+  A/B version compare                history.py ─ run log + trend
+html_report.py ─ HTML reports        cli.py ─ run|compare|stats|
+                                       history|online|calibrate|
+                                       mine|exp
 ```
 
-## 2. Module spec
+## 2. New modules (v3)
 
-### 2.1 `cases.py`
+### 2.1 `online.py` — OnlineEvaluator
+Scores **recorded** production outputs (never re-runs the system):
 ```python
-EvalCase(id, input, expected, metric, tags, rubric, split, timeout_s,
-         expect_error)
-Dataset(name, version, cases) — .load (JSON or JSONL), .by_tag,
-  .by_split, .stats()
-validate_dataset(ds) -> problems[]
+OnlineEvaluator(judge=keyword_judge, sample_rate=0.1, window=200,
+                drift_psi=0.25, seed=42, state_path=None)
+ev.ingest({"id","input","actual","expected"?,"metric"?,"rubric"?})
+  → score record | None (unsampled)
+ev.seal_baseline()   # freeze window as drift reference
+ev.status()          # seen/sampled/window/alerts
 ```
-Splits: `dev` (iterate) / `test` (gate). Metrics now include `schema`,
-`trajectory`, `f1`.
+- Deterministic sampling via seeded RNG; state persists to JSON
+  (scores, baseline, records, alerts) for restart-safe deployments.
+- Drift check on each ingest once windows ≥20: PSI vs baseline →
+  alert records `{kind:"drift", psi, ks, reason}`.
 
-### 2.2 `metrics.py`
-| Metric | Behavior |
-|---|---|
-| `exact` `contains` `regex` | as before |
-| `json` | dict subset match / scalar equality / JSON-string parse |
-| `numeric` | float, 1% relative tolerance |
-| `set` | Jaccard |
-| `schema` | `{"required":[], "types":{}, "values":{}}` spec on dict output |
-| `trajectory` | tool-call sequence F1 — multiset overlap of (tool,args); `ordered` tag switches to positional alignment |
-| `f1` | token-level SQuAD-style F1 for text |
-| `judge`/`custom` | routed to runner |
+### 2.2 `drift.py`
+- `psi(expected, actual, k=10, categorical=False)` — Population Stability
+  Index with **add-half smoothing** (sparse-bin safe; verified: same-dist
+  ≈0.17, shifted ≈7.1).
+- `ks_2samp(a, b)` — two-sample KS statistic + asymptotic p.
+- `detect_drift(baseline, current, min_n=10, psi_threshold=0.25,
+  ks_alpha=0.05)` — combined verdict; insufficient-sample guard.
 
-Trajectory normalization accepts `{tool,args}`, `{action:{tool,args}}`,
-`{name,arguments}`, or bare strings.
+### 2.3 `annotations.py` — calibration
+- `load_labels(jsonl)` / `consensus_labels` (majority vote, ties →
+  `AMBIGUOUS`).
+- `labels_from_run(run)` — derive pass/fail labels from eval results.
+- `percent_agreement`, `cohens_kappa` (po/pe corrected),
+  `confusion_matrix`.
+- `calibrate(judge_labels, human_labels)` → agreement, kappa,
+  disagreements, confusion, verdict `CALIBRATED|MARGINAL|UNCALIBRATED`
+  (κ≥0.8 / ≥0.6 / below). Kappa exposes judges that never predict the
+  minority class even at high raw agreement — verified live.
 
-### 2.3 `judge.py`
-- `rubric_judge(template, call)` — pointwise LLM seam.
-- `keyword_judge` — deterministic `must mention:`/`must not:` scoring.
-- `ensemble_judge(judges)` — mean score + concatenated reasons.
-- `pairwise_template_judge(template, call)` — A/B winner via LLM.
-- `pairwise_judge(pair_fn)` — **position-bias debias**: runs (a,b) then
-  (b,a); consistent verdict wins, inconsistent → tie.
-- `keyword_pairwise` — deterministic pairwise via keyword scores.
-
-### 2.4 `stats.py`
-- `wilson_interval(passes, n, z=1.96)` — binomial CI for pass_rate.
-- `bootstrap_mean_ci(scores, iters=2000, seed=42)` — percentile CI.
-- `mcnemar(b, c)` — paired test on pass/fail flips; chi² + p-value +
-  `significant` (p<0.05).
-- `run_stats(run)` — n, pass_rate + CI95, mean_score + CI95.
-- `compare_stats(baseline, current)` — paired comparison over shared case
-  IDs with McNemar.
-
-### 2.5 `runner.py`
+### 2.4 `experiments.py` — ExperimentStore
 ```python
-EvalRunner(solve, judge=keyword_judge, pass_threshold=1.0,
-           tracer=None, workers=1, cache=None)
-.run(dataset, tag=None, split=None) -> result
+store.create(name, dataset, dataset_version, config)
+store.record_run(name, run_result, label="prompt-v2")
+store.compare(name) → per-run pass_rate + CI95 + mean + best
 ```
-- `workers>1` → `ThreadPoolExecutor` over cases.
-- Every solve runs in a worker thread → `future.result(timeout)` enforces
-  per-case `timeout_s` even at workers=1 (timed-out threads are abandoned,
-  not killed — documented).
-- `cache` dict persists `(actual, error)` by `(case.id, input_hash)` —
-  repeat runs skip solve entirely (`cached: true` in results).
-- Result rows gain `split`, `cached`, `wall_ms` on the run.
+JSON-persisted; `compare_report` renders the multi-run table. This is the
+prompt/model-version A/B surface.
 
-### 2.6 `history.py`
-`record(run, path)` appends summary+CI entry to JSONL;
-`load(path, dataset, limit)`; `trend(path, dataset)` renders ASCII
-sparkline + latest/best/worst.
+### 2.5 `mining.py` — dataset flywheel
+`mine_from_dataset_run(dataset, run, include_low_score, score_floor)`
+joins failures back to source cases → candidate dicts tagged `mined`,
+`split=dev`, with `mined_from` provenance; `export_candidates` writes
+JSONL. Verified: a 0.857 trajectory case auto-promoted.
 
-### 2.7 `html_report.py`
-`render_html(run)` — self-contained page: CI cards, by-tag chips, cases
-table. `render_compare_html(diff)` — verdict-colored regression report.
+### 2.6 `prompts.py` — PromptRegistry + compare_versions
+- `register(name, version, template, metadata)` — immutable versions,
+  latest-by-timestamp resolution.
+- `compare_versions(dataset, {label: solve_fn})` — runs all variants,
+  returns table + pairwise `compare_stats` (McNemar) vs baseline label +
+  `best`.
 
-### 2.8 `cli.py`
-| Command | Notes |
+## 3. CLI additions
+
+| Command | Purpose |
 |---|---|
-| `list` | builtin datasets + case counts |
-| `run <ds>` | `--tag --split --workers --baseline --trace --history --html --json --stats --pass-threshold` |
-| `compare <base> <ds>` | `--workers --html --json`; includes McNemar line |
-| `stats <ds>` | dataset statistics (splits/metrics/tags/expect_error) |
-| `history` | `--file --dataset --json` trend view |
+| `online <traces.jsonl>` | score production traces; `--sample-rate --state --seal-baseline` |
+| `calibrate <labels.jsonl> [dataset]` | judge↔human kappa/agreement; `--baseline` for saved runs |
+| `mine <dataset> --out f.jsonl` | export failures/low-scorers as new cases |
+| `exp create|record|list|compare` | experiment registry + version A/B |
 
-## 3. Data model
+## 4. Data model additions
 
-Dataset: `{name, version, cases:[{id,input,expected,metric,tags,rubric,
-split,timeout_s,expect_error}]}`. JSONL = one case per line.
-Baseline: `{dataset, dataset_version, run_id, cases{id:{score,passed}},
-summary}`. History line: `{ts, run_id, dataset, n, pass_rate,
-pass_rate_ci95, mean_score, mean_score_ci95, workers, wall_ms}`.
+- Online state JSON: `{seen, scores[], baseline[], in_baseline, records[],
+  alerts[]}`
+- Label JSONL: `{case_id, label, annotator, ts}`
+- Mined case: original spec + `mined_from:{run_id, score, error, ts}`
+- Experiment JSON: `{experiments:{name:{dataset, dataset_version, config,
+  runs:[{run_id,label,ts,summary,snapshot}]}}}`
 
-## 4. Non-functional requirements
+## 5. Non-functional requirements (additions)
 
-- **NFR-1 Determinism**: metrics/judges pure; bootstrap CI seeded.
-- **NFR-2 Offline**: builtins+tests need no network/keys.
-- **NFR-3 Bounded**: per-case timeouts enforced via futures; workers capped
-  by caller.
-- **NFR-4 CI-friendly**: exit codes; `--stats` JSON for gates.
-- **NFR-5 Statistical honesty**: CIs on every aggregate; McNemar prevents
-  over-reading small diffs.
+- **NFR-6 Statistical validity**: PSI uses add-half smoothing; drift
+  requires min_n samples; kappa guards against constant predictors.
+- **NFR-7 Restart safety**: online evaluator state round-trips JSON.
+- **NFR-8 Determinism**: sampling seeded; bootstrap seeded; version
+  "latest" resolved by timestamp.
 
-## 5. Production mapping
+## 6. Production mapping (updated)
 
-| Demo | Production |
+| Component | Production equivalent |
 |---|---|
-| `solve` callable | agent pipeline / model endpoint under eval |
-| `keyword_judge` | `rubric_judge`/`pairwise_judge` over GPT-4/Claude; or DeepEval/Ragas/Promptfoo scorers |
-| trajectory metric | tool-call logs from agent framework (LangGraph/ CrewAI traces) |
-| JSONL trace | OpenTelemetry → Langfuse/Braintrust/Arize |
-| history.jsonl | append to run store; W&B Weave / LangSmith |
-| `compare` + McNemar | CI gate requiring statistical significance |
-| HTML report | static artifact published per run |
+| `OnlineEvaluator` | LangSmith online evaluators / Arize online scoring jobs |
+| `drift.py` | Evidently/Arize drift monitors on score+input features |
+| `annotations.calibrate` | judge calibration workflow (Airbnb/AWS pattern) |
+| `experiments` | LangSmith experiments / Braintrust experiment groups |
+| `mining` | "add production trace to dataset" flywheel |
+| `prompts` | LangSmith prompt hub / Braintrust versions |
+| `compare_versions` | prompt A/B with significance (McNemar) |

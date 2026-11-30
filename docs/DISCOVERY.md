@@ -1,4 +1,4 @@
-# Discovery — Agent Evals (v2)
+# Discovery — Agent Evals (v3)
 
 ## Data flow
 
@@ -61,3 +61,23 @@ dataset.json/.jsonl ──► Dataset.load ──► validate_dataset
   `mcnemar.significant` tells you if flips beat noise.
 - Wide `pass_rate_ci95` → dataset too small; add cases before trusting
   small deltas.
+
+
+## v3 modules
+
+| Module | Role |
+|---|---|
+| `online.py` | `OnlineEvaluator` — sampled production-trace scoring, rolling windows, PSI/KS drift alerts, JSON state |
+| `drift.py` | `psi` (add-half smoothed), `ks_2samp`, `detect_drift` |
+| `annotations.py` | human labels → consensus, agreement, Cohen's kappa, `calibrate` verdicts |
+| `experiments.py` | `ExperimentStore` — named run groups, multi-run compare with CIs |
+| `prompts.py` | `PromptRegistry` (immutable versions) + `compare_versions` A/B |
+| `mining.py` | `mine_from_dataset_run` → `mined` candidates + `export_candidates` |
+
+## v3 invariants
+
+8. Online evals score **recorded** outputs — never re-run production.
+9. Drift detection requires ≥min_n samples; PSI uses add-half smoothing.
+10. Kappa < 0.6 = UNCALIBRATED judge — do not gate on it.
+11. Mined cases keep original spec + `mined_from` provenance, split=dev.
+12. Experiment runs snapshot the full case map for later diffing.

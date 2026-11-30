@@ -446,3 +446,169 @@ def test_per_case_pass_threshold():
                      "metric": "trajectory", "pass_threshold": 0.6}]))
     row = res["results"][0]
     assert 0.0 < row["score"] < 1.0 and row["passed"] is True
+
+
+# -- v3: annotations / calibration ---------------------------------------------------
+def test_labels_and_agreement():
+    from evals.annotations import (calibrate, cohens_kappa,
+                                   consensus_labels, load_labels,
+                                   percent_agreement)
+    labels = {
+        "c1|a1": {"case_id": "c1", "label": "pass", "annotator": "a1"},
+        "c1|a2": {"case_id": "c1", "label": "pass", "annotator": "a2"},
+        "c2|a1": {"case_id": "c2", "label": "fail", "annotator": "a1"},
+        "c2|a2": {"case_id": "c2", "label": "pass", "annotator": "a2"},
+    }
+    cons = consensus_labels(labels)
+    assert cons["c1"] == "pass" and cons["c2"] == "AMBIGUOUS"
+    j = {"c1": "pass", "c2": "pass"}
+    h = {"c1": "pass", "c2": "fail"}
+    assert percent_agreement(j, h) == 0.5
+    kap = cohens_kappa(j, h)
+    assert kap["n"] == 2 and "kappa" in kap
+
+
+def test_calibrate_verdicts():
+    from evals.annotations import calibrate
+    # perfect agreement → CALIBRATED
+    labs = {f"c{i}": ("pass" if i % 2 else "fail") for i in range(20)}
+    out = calibrate(labs, dict(labs))
+    assert out["verdict"] == "CALIBRATED" and out["kappa"] == 1.0
+    # constant judge vs varied human → low kappa
+    j = {k: "pass" for k in labs}
+    out2 = calibrate(j, labs)
+    assert out2["kappa"] < 0.5
+    # disagreements listed
+    assert any(d["case_id"] for d in out2["disagreements"])
+
+
+def test_load_labels_jsonl(tmp_path):
+    from evals.annotations import load_labels
+    p = tmp_path / "l.jsonl"
+    p.write_text('{"case_id":"a","label":"pass","annotator":"x"}\n'
+                 '{"case_id":"b","label":"fail","annotator":"y"}\n')
+    d = load_labels(p)
+    assert len(d) == 2 and d["a|x"]["label"] == "pass"
+
+
+# -- v3: drift ------------------------------------------------------------------------
+def test_psi_detects_shift():
+    from evals.drift import detect_drift, psi
+    import random
+    rng = random.Random(1)
+    base = [rng.gauss(0.8, 0.05) for _ in range(60)]
+    same = [rng.gauss(0.8, 0.05) for _ in range(60)]
+    shifted = [rng.gauss(0.3, 0.05) for _ in range(60)]
+    assert detect_drift(base, same)["drift"] is False
+    d = detect_drift(base, shifted)
+    assert d["drift"] is True and d["psi"] > 0.25
+    # categorical
+    assert psi(["a"] * 8 + ["b"] * 2, ["a"] * 2 + ["b"] * 8,
+               categorical=True) > 0.25
+
+
+def test_ks_2samp():
+    from evals.drift import ks_2samp
+    same = ks_2samp([1, 2, 3], [1, 2, 3])
+    assert same["d"] == 0.0
+    diff = ks_2samp(list(range(100)), [x + 100 for x in range(100)])
+    assert diff["d"] > 0.9 and diff["p"] < 0.01
+
+
+# -- v3: online evals ------------------------------------------------------------------
+def test_online_evaluator_scores_and_windows():
+    from evals.online import OnlineEvaluator
+    ev = OnlineEvaluator(sample_rate=1.0, window=50, seed=1)
+    traces = [{"id": f"t{i}", "input": "q", "actual": "yes",
+               "expected": "yes", "metric": "exact"}
+              for i in range(30)]
+    recs = [ev.ingest(t) for t in traces]
+    assert all(r and r["score"] == 1.0 for r in recs)
+    st = ev.status()
+    assert st["seen"] == 30 and st["sampled"] == 30
+
+
+def test_online_sampling_and_state(tmp_path):
+    from evals.online import OnlineEvaluator
+    p = tmp_path / "state.json"
+    ev = OnlineEvaluator(sample_rate=0.5, state_path=p, seed=7)
+    for i in range(20):
+        ev.ingest({"id": str(i), "input": "q", "actual": "yes",
+                   "expected": "yes"})
+    assert p.exists()
+    ev2 = OnlineEvaluator(sample_rate=0.5, state_path=p, seed=7)
+    assert ev2.seen == 20  # state restored
+
+
+def test_online_drift_alert():
+    from evals.online import OnlineEvaluator
+    ev = OnlineEvaluator(sample_rate=1.0, window=40, drift_psi=0.2, seed=3)
+    # baseline-ish good scores
+    for i in range(30):
+        ev.ingest({"id": f"g{i}", "input": "q", "actual": "yes",
+                   "expected": "yes"})
+    ev.seal_baseline()
+    # degraded traffic
+    for i in range(30):
+        ev.ingest({"id": f"b{i}", "input": "q", "actual": "no",
+                   "expected": "yes"})
+    assert len(ev.alerts) > 0
+    assert ev.alerts[-1]["kind"] == "drift"
+
+
+# -- v3: experiments -------------------------------------------------------------------
+def test_experiment_store(tmp_path):
+    from evals.experiments import ExperimentStore
+    store = ExperimentStore(tmp_path / "exps.json")
+    store.create("exp1", "math-demo", 1, {"prompt": "v1"})
+    r = EvalRunner(lambda i, c: "yes").run(
+        ds([{"id": "a", "input": "q", "expected": "yes"}]))
+    store.record_run("exp1", r, label="v1")
+    store.record_run("exp1", r, label="v2")
+    cmp = store.compare("exp1")
+    assert cmp["best"] in ("v1", "v2") and len(cmp["runs"]) == 2
+    text = ExperimentStore.compare_report(cmp)
+    assert "experiment exp1" in text and "best" in text
+    # persistence
+    store2 = ExperimentStore(tmp_path / "exps.json")
+    assert len(store2.list()) == 1
+
+
+# -- v3: mining -------------------------------------------------------------------------
+def test_mine_failures(tmp_path):
+    from evals.mining import export_candidates, mine_from_dataset_run
+    d = ds([{"id": "a", "input": "q1", "expected": "yes"},
+            {"id": "b", "input": "q2", "expected": "yes"},
+            {"id": "c", "input": "q3", "expected": "yes"}])
+    # solve passes a,c fails b
+    solve = lambda i, c: "yes" if i != "q2" else "no"
+    res = EvalRunner(solve).run(d)
+    cands = mine_from_dataset_run(d, res)
+    assert len(cands) == 1 and cands[0]["id"] == "mined-b"
+    assert "mined" in cands[0]["tags"] and cands[0]["split"] == "dev"
+    # low-score inclusion
+    cands2 = mine_from_dataset_run(d, res, include_low_score=True,
+                                   score_floor=0.5)
+    assert len(cands2) >= 1
+    n = export_candidates(cands, tmp_path / "m.jsonl")
+    assert n == 1
+
+
+# -- v3: prompt versioning ---------------------------------------------------------------
+def test_compare_versions():
+    from evals.prompts import PromptRegistry, compare_versions, \
+        compare_versions_report
+    reg = PromptRegistry()
+    reg.register("classifier", "v1", "strict prompt")
+    reg.register("classifier", "v2", "loose prompt")
+    assert reg.versions("classifier") == ["v1", "v2"]
+    assert reg.get("classifier")["version"] == "v2"  # latest by ts
+    d = ds([{"id": "a", "input": "q", "expected": "yes"},
+            {"id": "b", "input": "q", "expected": "no"}])
+    good = lambda i, c: "yes" if c.id == "a" else "no"
+    bad = lambda i, c: "no"
+    cmp = compare_versions(d, {"v1": good, "v2": bad}, workers=1)
+    assert cmp["best"] == "v1"
+    assert cmp["pairwise"]["v1→v2"]["regressions"] >= 1
+    txt = compare_versions_report(cmp)
+    assert "version compare" in txt

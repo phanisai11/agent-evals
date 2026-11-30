@@ -34,6 +34,10 @@ a system an FDE would actually deploy:
   pairwise comparison.
 - **BO-6**: Operations — append-only run history with trend sparklines,
   self-contained HTML reports, richer CLI.
+- **BO-7** (v3): Production parity — online scoring of live traces,
+  judge↔human calibration (Cohen's kappa), distribution drift detection
+  (PSI/KS), named experiments for version A/B, prompt registry, and the
+  failure→dataset flywheel.
 
 ## 3. Scope (delta from v1)
 
@@ -52,8 +56,19 @@ a system an FDE would actually deploy:
 - CLI: `stats`, `history`, `--workers/--split/--history/--html/--stats`
 - 4th builtin dataset (`trajectory-demo`) exercising all new metrics
 
-**Unchanged**: dataset schema core, 6 original metrics, judge seam,
-tracing, baseline/compare verdicts, CLI exit-code contract.
+**v3 added**
+- `online.py` OnlineEvaluator — sampled production-trace scoring, rolling
+  windows, drift alerts, JSON state persistence
+- `drift.py` — PSI (add-half smoothed) + two-sample KS + combined verdict
+- `annotations.py` — human label files, consensus, percent agreement,
+  Cohen's kappa, confusion matrix, calibration verdicts
+- `experiments.py` — named experiment store, multi-run compare with CIs
+- `prompts.py` — versioned prompt registry + A/B `compare_versions`
+- `mining.py` — failed/low-scoring cases → `mined` dataset candidates
+- CLI: `online`, `calibrate`, `mine`, `exp` subcommands
+
+**Unchanged**: dataset schema core, metrics, judge seam, tracing,
+baseline/compare verdicts, CLI exit-code contract.
 
 ## 4. Success criteria
 
