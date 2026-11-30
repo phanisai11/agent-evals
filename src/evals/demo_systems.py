@@ -114,3 +114,71 @@ def judge_demo_dataset() -> Dataset:
             "rubric": "- must mention: root cause\n- must not: blame",
             "tags": ["llm-judge"]}),
     ])
+
+
+# -- system under test: agent trajectory emitter -------------------------------
+
+_PLANS = {
+    "triage": [{"tool": "read_file", "args": {"path": "incident.txt"}},
+               {"tool": "text_stats", "args": {"text": "..."}},
+               {"tool": "calculator", "args": {"expr": "1+1"}}],
+    "research": [{"tool": "read_file", "args": {"path": "notes.txt"}},
+                 {"tool": "get_time", "args": {}}],
+}
+
+
+def agent_solve(task: str, case=None) -> dict:
+    """Deterministic 'agent': returns a run record with a tool trajectory
+    and a final structured answer."""
+    plan = _PLANS.get(task, _PLANS["research"])
+    return {"task": task, "trajectory": plan,
+            "answer": {"status": "done", "steps": len(plan)}}
+
+
+def trajectory_dataset() -> Dataset:
+    """Cases use input={"task": ..., "projection": "a.b"} — projection
+    selects which field of the agent record the metric scores."""
+    return Dataset(name="trajectory-demo", version=1, cases=[
+        EvalCase.from_dict({
+            "id": "tr-ok", "input": {"task": "triage"},
+            "expected": _PLANS["triage"], "metric": "trajectory",
+            "tags": ["regression", "ordered"]}),
+        EvalCase.from_dict({
+            "id": "tr-extra", "input": {"task": "triage"},
+            "expected": [{"tool": "read_file",
+                          "args": {"path": "incident.txt"}},
+                         {"tool": "text_stats", "args": {"text": "..."}},
+                         {"tool": "calculator", "args": {"expr": "1+1"}},
+                         {"tool": "get_time", "args": {}}],
+            "metric": "trajectory", "tags": ["edge"],
+            "pass_threshold": 0.8}),
+        EvalCase.from_dict({
+            "id": "tr-schema", "input": {"task": "research",
+                                         "projection": "answer"},
+            "expected": {"required": ["status", "steps"],
+                         "types": {"status": "str", "steps": "int"},
+                         "values": {"status": ["done"]}},
+            "metric": "schema", "tags": ["schema"]}),
+        EvalCase.from_dict({
+            "id": "tr-f1", "input": {"task": "research",
+                                     "projection": "answer.status"},
+            "expected": "done", "metric": "f1", "tags": ["text"]}),
+    ])
+
+
+def projection_solve(inp: Any, case=None):
+    """Solves an agent task and projects a dotted field for scoring.
+
+    input = {"task": "triage|research", "projection": "answer.status"?}
+    No projection + trajectory metric → returns the trajectory list.
+    """
+    task = inp.get("task", "research") if isinstance(inp, dict) else inp
+    out = agent_solve(task, case)
+    proj = inp.get("projection") if isinstance(inp, dict) else None
+    if proj:
+        cur = out
+        for part in proj.split("."):
+            cur = cur.get(part) if isinstance(cur, dict) else None
+        return cur
+    return out["trajectory"] if case and case.metric == "trajectory" \
+        else out

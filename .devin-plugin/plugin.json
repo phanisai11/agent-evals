@@ -1,8 +1,8 @@
 {
   "name": "agent-evals",
-  "version": "1.0.0",
-  "description": "Eval harness skills for agent/LLM systems: dataset authoring, metric selection, rubric judging, tracing, and regression baselines.",
+  "version": "2.0.0",
+  "description": "Eval harness skills for agent/LLM systems: trajectory/schema/text metrics, statistical CIs + McNemar significance, parallel workers, tracing, history trends, and HTML reports.",
   "author": { "name": "phanisai11" },
   "license": "MIT",
-  "keywords": ["evals", "testing", "llm", "agents", "regression", "devin"]
+  "keywords": ["evals", "testing", "llm", "agents", "regression", "statistics", "devin"]
 }

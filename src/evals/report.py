@@ -77,6 +77,10 @@ def compare(baseline: dict, run: dict) -> dict:
                     if not c["passed"] and old.get(cid, {}).get("passed")]
     old_pass = baseline.get("summary", {}).get("pass_rate", 0.0)
     new_pass = run.get("summary", {}).get("pass_rate", 0.0)
+    from .stats import compare_stats
+    paired = compare_stats(
+        {"results": [{"case_id": cid, **old[cid]} for cid in old]},
+        run) if old else None
     return {
         "baseline_run": baseline.get("run_id"),
         "current_run": run.get("run_id"),
@@ -86,6 +90,7 @@ def compare(baseline: dict, run: dict) -> dict:
         "improvements": improvements,
         "new_failures": new_failures,
         "unchanged": len(unchanged),
+        "paired": paired,
         "verdict": ("REGRESSION" if regressions or new_failures
                     else "OK" if improvements else "NO_CHANGE"),
     }
@@ -99,6 +104,12 @@ def compare_report(diff: dict) -> str:
         f"{diff['pass_rate']['current']} "
         f"({diff['pass_rate']['delta']:+.4f})",
     ]
+    paired = diff.get("paired")
+    if paired and paired.get("mcnemar"):
+        m = paired["mcnemar"]
+        sig = "significant" if m["significant"] else "not significant"
+        lines.append(f"  mcnemar: b={m['b']} c={m['c']} "
+                     f"chi2={m['chi2']} p={m['p_value']} ({sig})")
     for r in diff["regressions"][:10]:
         lines.append(f"  ▼ {r['case_id']}: {r['was']} → {r['now']} "
                      f"({r['delta']:+.4f})")

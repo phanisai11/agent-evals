@@ -1,140 +1,139 @@
-# PRD — Agent Evals
+# PRD — Agent Evals (v2)
 
 ## 1. Architecture
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│  cases.py    EvalCase/Dataset schema, load, validate          │
-├──────────────────────────────────────────────────────────────┤
-│  metrics.py  exact contains regex json numeric set → [0,1]    │
-│             aggregate() → mean_score, pass_rate, by_tag       │
-├──────────────────────────────────────────────────────────────┤
-│  judge.py    rubric_judge(template, call) — LLM seam          │
-│             keyword_judge — deterministic offline default     │
-├──────────────────────────────────────────────────────────────┤
-│  runner.py   EvalRunner: solve() dispatch, timeouts,          │
-│             expect_error, error capture, tracer spans         │
-├──────────────────────────────────────────────────────────────┤
-│  tracing.py  Tracer → JSONL spans (latency, io, score)        │
-├──────────────────────────────────────────────────────────────┤
-│  report.py   report(), baseline snapshot, compare(),          │
-│             compare_report() — regression verdicts            │
-├──────────────────────────────────────────────────────────────┤
-│  demo_systems.py  triage_solve, math_solve, builtin datasets   │
-│  cli.py      list | run | compare                             │
-└──────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│  cases.py     EvalCase/Dataset, splits, JSONL load, stats()     │
+├────────────────────────────────────────────────────────────────┤
+│  metrics.py   exact contains regex json numeric set schema      │
+│              trajectory f1  → [0,1] + per-tag/split aggregate  │
+├────────────────────────────────────────────────────────────────┤
+│  judge.py     rubric_judge · keyword_judge · ensemble_judge     │
+│              pairwise_template_judge · pairwise_judge (debias) │
+│              keyword_pairwise                                  │
+├────────────────────────────────────────────────────────────────┤
+│  stats.py     wilson CI · bootstrap mean CI · mcnemar ·         │
+│              run_stats · compare_stats (paired)                │
+├────────────────────────────────────────────────────────────────┤
+│  runner.py    EvalRunner: ThreadPool workers, per-case          │
+│              timeouts (future.result), input-hash cache,        │
+│              tag/split filters, tracer spans                    │
+├────────────────────────────────────────────────────────────────┤
+│  tracing.py   JSONL spans per case                              │
+│  history.py   append-only run log + ASCII trend sparkline       │
+│  html_report  self-contained HTML run/compare reports           │
+│  report.py    text report · baseline snapshot · compare diff    │
+├────────────────────────────────────────────────────────────────┤
+│  demo_systems triage/math/judge/trajectory builtins + solves     │
+│  cli.py       list|run|compare|stats|history                    │
+└────────────────────────────────────────────────────────────────┘
 ```
 
 ## 2. Module spec
 
 ### 2.1 `cases.py`
 ```python
-EvalCase(id, input, expected, metric="exact", tags=[], rubric=None,
-         timeout_s=30.0, expect_error=False)
-Dataset(name, version, cases[])
-Dataset.load(path) / .by_tag(tag)
-validate_dataset(ds) -> list[str]   # empty = valid
+EvalCase(id, input, expected, metric, tags, rubric, split, timeout_s,
+         expect_error)
+Dataset(name, version, cases) — .load (JSON or JSONL), .by_tag,
+  .by_split, .stats()
+validate_dataset(ds) -> problems[]
 ```
-Validation rules: non-empty cases, unique IDs, metric ∈ VALID_METRICS,
-judge metric requires rubric, input required (unless expect_error).
+Splits: `dev` (iterate) / `test` (gate). Metrics now include `schema`,
+`trajectory`, `f1`.
 
 ### 2.2 `metrics.py`
-| Metric | Behavior | Score |
-|---|---|---|
-| `exact` | case-insensitive trimmed string equality | 0/1 |
-| `contains` | expected substring in actual | 0/1 |
-| `regex` | `re.search(expected, actual)` | 0/1 |
-| `json` | dict subset match; scalar → full equality; parses JSON strings | 0/1 |
-| `numeric` | float compare, 1% relative tolerance | 0/1 |
-| `set` | Jaccard similarity over iterables | [0,1] |
-| `judge` | routed to JudgeFn (runner) | [0,1] |
-| `custom` | `input._scorer(actual, expected)` callable | [0,1] |
+| Metric | Behavior |
+|---|---|
+| `exact` `contains` `regex` | as before |
+| `json` | dict subset match / scalar equality / JSON-string parse |
+| `numeric` | float, 1% relative tolerance |
+| `set` | Jaccard |
+| `schema` | `{"required":[], "types":{}, "values":{}}` spec on dict output |
+| `trajectory` | tool-call sequence F1 — multiset overlap of (tool,args); `ordered` tag switches to positional alignment |
+| `f1` | token-level SQuAD-style F1 for text |
+| `judge`/`custom` | routed to runner |
 
-`aggregate(results)` → `{n, mean_score, pass_rate, by_tag}`.
+Trajectory normalization accepts `{tool,args}`, `{action:{tool,args}}`,
+`{name,arguments}`, or bare strings.
 
 ### 2.3 `judge.py`
-- `JudgeFn = (rubric, input, actual, expected) -> {score, reason, judge}`
-- `rubric_judge(template, call)` — production seam; template refs
-  `{rubric} {input} {actual} {expected}`; score clamped [0,1].
-- `keyword_judge` — deterministic default: parses `- must mention: X` /
-  `- must not: X` rubric lines; score = satisfied/total.
+- `rubric_judge(template, call)` — pointwise LLM seam.
+- `keyword_judge` — deterministic `must mention:`/`must not:` scoring.
+- `ensemble_judge(judges)` — mean score + concatenated reasons.
+- `pairwise_template_judge(template, call)` — A/B winner via LLM.
+- `pairwise_judge(pair_fn)` — **position-bias debias**: runs (a,b) then
+  (b,a); consistent verdict wins, inconsistent → tie.
+- `keyword_pairwise` — deterministic pairwise via keyword scores.
 
-### 2.4 `runner.py`
+### 2.4 `stats.py`
+- `wilson_interval(passes, n, z=1.96)` — binomial CI for pass_rate.
+- `bootstrap_mean_ci(scores, iters=2000, seed=42)` — percentile CI.
+- `mcnemar(b, c)` — paired test on pass/fail flips; chi² + p-value +
+  `significant` (p<0.05).
+- `run_stats(run)` — n, pass_rate + CI95, mean_score + CI95.
+- `compare_stats(baseline, current)` — paired comparison over shared case
+  IDs with McNemar.
+
+### 2.5 `runner.py`
 ```python
-EvalRunner(solve, judge=keyword_judge, pass_threshold=1.0, tracer=None)
-.run(dataset, tag=None) -> {status, run_id, results[], summary}
+EvalRunner(solve, judge=keyword_judge, pass_threshold=1.0,
+           tracer=None, workers=1, cache=None)
+.run(dataset, tag=None, split=None) -> result
 ```
-- `solve(input, case) -> actual` is the only system contract.
-- Timeout via `signal.setitimer` (sub-second capable).
-- Solve errors → `error` field, score 0 (or pass if `expect_error`).
-- `expect_error=True` cases: pass iff solve raises/times out.
-- Judge cases route through `self.judge`.
-- Invalid dataset → `status="invalid_dataset"` with problems list.
+- `workers>1` → `ThreadPoolExecutor` over cases.
+- Every solve runs in a worker thread → `future.result(timeout)` enforces
+  per-case `timeout_s` even at workers=1 (timed-out threads are abandoned,
+  not killed — documented).
+- `cache` dict persists `(actual, error)` by `(case.id, input_hash)` —
+  repeat runs skip solve entirely (`cached: true` in results).
+- Result rows gain `split`, `cached`, `wall_ms` on the run.
 
-### 2.5 `tracing.py`
-`Tracer(run_id)` → `begin(case_id, input, expected, tags)` → span;
-`finish(actual, score, passed, error)`; `export_jsonl(path)`.
-Span fields: trace_id, case_id, span="case", start/end/latency_ms,
-input, actual, expected, score, passed, tags, error.
+### 2.6 `history.py`
+`record(run, path)` appends summary+CI entry to JSONL;
+`load(path, dataset, limit)`; `trend(path, dataset)` renders ASCII
+sparkline + latest/best/worst.
 
-### 2.6 `report.py`
-- `report(run)` — text summary: counts, pass_rate, by_tag, failure list.
-- `baseline_snapshot(run)` / `save_baseline` / `load_baseline`.
-- `compare(baseline, run)` → `{verdict: OK|REGRESSION|NO_CHANGE,
-  pass_rate delta, regressions[], improvements[], new_failures[]}`.
-- `compare_report(diff)` — text rendering.
-
-### 2.7 `demo_systems.py`
-- `triage_solve(log_text)` — regex signature classifier (6 signatures).
-- `math_solve(expr)` — AST-safe arithmetic evaluator.
-- `triage_dataset()` (6 cases), `math_dataset()` (5), `judge_demo_dataset()`
-  (2 rubric cases).
+### 2.7 `html_report.py`
+`render_html(run)` — self-contained page: CI cards, by-tag chips, cases
+table. `render_compare_html(diff)` — verdict-colored regression report.
 
 ### 2.8 `cli.py`
-| Command | Args | Exit |
-|---|---|---|
-| `list` | `[--json]` | 0 |
-| `run` | `<builtin:name\|path> [--tag] [--baseline p] [--trace p] [--json] [--pass-threshold f]` | 0 if pass_rate ≥ threshold |
-| `compare` | `<baseline.json> <dataset> [--json]` | 0 unless REGRESSION |
-
-Dataset resolution: `builtin:name` → registered demo; file path →
-`Dataset.load`, solve mapped by dataset name alias
-(`triage-demo`/`math-demo`/`judge-demo`), default math.
+| Command | Notes |
+|---|---|
+| `list` | builtin datasets + case counts |
+| `run <ds>` | `--tag --split --workers --baseline --trace --history --html --json --stats --pass-threshold` |
+| `compare <base> <ds>` | `--workers --html --json`; includes McNemar line |
+| `stats <ds>` | dataset statistics (splits/metrics/tags/expect_error) |
+| `history` | `--file --dataset --json` trend view |
 
 ## 3. Data model
 
-JSON only. Dataset file:
-```json
-{"name": "math-demo", "version": 1,
- "cases": [{"id": "x1", "input": "6*7", "expected": 42,
-            "metric": "numeric", "tags": ["regression"],
-            "timeout_s": 30, "expect_error": false, "rubric": null}]}
-```
-Baseline file: `{dataset, dataset_version, run_id, cases{id:{score,passed}},
-summary}`.
+Dataset: `{name, version, cases:[{id,input,expected,metric,tags,rubric,
+split,timeout_s,expect_error}]}`. JSONL = one case per line.
+Baseline: `{dataset, dataset_version, run_id, cases{id:{score,passed}},
+summary}`. History line: `{ts, run_id, dataset, n, pass_rate,
+pass_rate_ci95, mean_score, mean_score_ci95, workers, wall_ms}`.
 
 ## 4. Non-functional requirements
 
-- **NFR-1 Determinism**: metrics/judge/keyword paths are pure; runs with the
-  same solve+dataset produce identical scores.
-- **NFR-2 Offline**: all builtins + tests run without network/keys.
-- **NFR-3 Bounded**: per-case timeout; no unbounded solve execution.
-- **NFR-4 CI-friendly**: exit codes encode pass/fail/regression.
-- **NFR-5 Model-agnostic**: `solve` and `judge` are injected callables.
+- **NFR-1 Determinism**: metrics/judges pure; bootstrap CI seeded.
+- **NFR-2 Offline**: builtins+tests need no network/keys.
+- **NFR-3 Bounded**: per-case timeouts enforced via futures; workers capped
+  by caller.
+- **NFR-4 CI-friendly**: exit codes; `--stats` JSON for gates.
+- **NFR-5 Statistical honesty**: CIs on every aggregate; McNemar prevents
+  over-reading small diffs.
 
-## 5. API surface
-
-Python: `EvalRunner`, `Dataset`, `EvalCase`, `validate_dataset`,
-`score_case`, `aggregate`, `keyword_judge`, `rubric_judge`, `Tracer`,
-`report`, `save_baseline`, `load_baseline`, `compare`, `compare_report`.
-
-## 6. Production mapping
+## 5. Production mapping
 
 | Demo | Production |
 |---|---|
-| `solve` callable | Agent pipeline / LLM endpoint under eval |
-| `keyword_judge` | `rubric_judge` over GPT-4/Claude with structured output, or DeepEval/Ragas scorers |
-| JSONL trace | OpenTelemetry spans → Langfuse/Braintrust/Arize |
-| baseline JSON | Eval store (e.g., W&B Weave, LangSmith datasets) |
-| `compare` CLI | CI gate: `evals compare baseline.json prod-dataset` |
-| builtin datasets | Domain golden sets harvested from production traces |
+| `solve` callable | agent pipeline / model endpoint under eval |
+| `keyword_judge` | `rubric_judge`/`pairwise_judge` over GPT-4/Claude; or DeepEval/Ragas/Promptfoo scorers |
+| trajectory metric | tool-call logs from agent framework (LangGraph/ CrewAI traces) |
+| JSONL trace | OpenTelemetry → Langfuse/Braintrust/Arize |
+| history.jsonl | append to run store; W&B Weave / LangSmith |
+| `compare` + McNemar | CI gate requiring statistical significance |
+| HTML report | static artifact published per run |

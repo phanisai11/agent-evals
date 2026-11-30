@@ -274,3 +274,175 @@ def test_builtin_datasets_pass():
         r = EvalRunner(solve)
         res = r.run(ds_fn())
         assert res["summary"]["pass_rate"] == 1.0
+
+
+# -- v2: new metrics ---------------------------------------------------------------
+def test_schema_metric():
+    c = case(metric="schema",
+             expected={"required": ["a"], "types": {"a": "int"},
+                       "values": {"a": [1, 2]}})
+    assert score_case(c, {"a": 1, "extra": "ok"}) == 1.0
+    assert score_case(c, {"a": 3}) == 0.0      # value not allowed
+    assert score_case(c, {"a": "x"}) == 0.0    # wrong type
+    assert score_case(c, {"b": 1}) == 0.0      # missing required
+
+
+def test_trajectory_f1():
+    exp = [{"tool": "read_file", "args": {"path": "x"}},
+           {"tool": "calc", "args": {"expr": "1"}}]
+    c = case(metric="trajectory", expected=exp)
+    assert score_case(c, exp) == 1.0
+    # one of two calls → F1 = 2*(.5*1)/(.5+1) = 0.667
+    partial = [{"tool": "read_file", "args": {"path": "x"}}]
+    assert score_case(c, partial) == pytest.approx(2 / 3, abs=0.01)
+    assert score_case(c, []) == 0.0
+
+
+def test_trajectory_ordered_tag():
+    exp = [{"tool": "a"}, {"tool": "b"}]
+    c = case(metric="trajectory", expected=exp, tags=["ordered"])
+    swapped = [{"tool": "b"}, {"tool": "a"}]
+    assert score_case(c, swapped) < 1.0
+
+
+def test_f1_metric():
+    c = case(metric="f1", expected="the quick brown fox")
+    assert score_case(c, "the quick brown fox") == 1.0
+    assert score_case(c, "completely unrelated words here") == 0.0
+    partial = score_case(c, "the quick fox")
+    assert 0.0 < partial < 1.0
+
+
+# -- v2: stats ----------------------------------------------------------------------
+def test_wilson_interval():
+    from evals.stats import wilson_interval
+    lo, hi = wilson_interval(8, 10)
+    assert 0.4 < lo < 0.55 and 0.85 < hi < 1.0
+    assert wilson_interval(0, 0) == (0.0, 0.0)
+
+
+def test_mcnemar():
+    from evals.stats import mcnemar
+    sig = mcnemar(10, 1)   # many regressions, few improvements
+    assert sig["significant"] is True and sig["b"] == 10
+    ns = mcnemar(2, 3)
+    assert ns["significant"] is False
+    z = mcnemar(0, 0)
+    assert z["p_value"] == 1.0
+
+
+def test_compare_stats_paired():
+    from evals.stats import compare_stats
+    base = {"results": [{"case_id": "a", "passed": True, "score": 1},
+                        {"case_id": "b", "passed": False, "score": 0}]}
+    cur = {"results": [{"case_id": "a", "passed": False, "score": 0},
+                       {"case_id": "b", "passed": True, "score": 1}]}
+    out = compare_stats(base, cur)
+    assert out["regressions"] == 1 and out["improvements"] == 1
+    assert out["mcnemar"]["b"] == 1 and out["mcnemar"]["c"] == 1
+    assert "pass_rate_ci95" in out["baseline"]
+
+
+# -- v2: runner depth ---------------------------------------------------------------
+def test_workers_parallel():
+    r = EvalRunner(lambda i, c: "yes", workers=4)
+    res = r.run(ds([{"id": f"c{i}", "input": "q", "expected": "yes"}
+                    for i in range(8)]))
+    assert res["summary"]["pass_rate"] == 1.0 and res["workers"] == 4
+    assert all(x["passed"] for x in res["results"])
+
+
+def test_cache_avoids_resolve():
+    calls = []
+
+    def counting(i, c):
+        calls.append(i)
+        return "yes"
+    cache = {}
+    d = ds([{"id": "a", "input": "q", "expected": "yes"}])
+    EvalRunner(counting, cache=cache).run(d)
+    EvalRunner(counting, cache=cache).run(d)
+    assert len(calls) == 1  # second run served from cache
+    res = EvalRunner(counting, cache=cache).run(d)
+    assert res["results"][0]["cached"] is True
+
+
+def test_split_filter():
+    d = ds([{"id": "a", "input": "q", "expected": "yes", "split": "dev"},
+            {"id": "b", "input": "q", "expected": "yes", "split": "test"}])
+    r = EvalRunner(lambda i, c: "yes")
+    res = r.run(d, split="test")
+    assert res["summary"]["n"] == 1
+    assert res["results"][0]["case_id"] == "b"
+
+
+def test_jsonl_dataset_load(tmp_path):
+    p = tmp_path / "ds.jsonl"
+    p.write_text('{"id":"a","input":"q","expected":"yes"}\n'
+                 '{"id":"b","input":"q","expected":"yes","metric":"contains"}\n')
+    loaded = Dataset.load(p)
+    assert len(loaded.cases) == 2 and loaded.name == "ds"
+
+
+def test_dataset_stats():
+    st = triage_dataset().stats()
+    assert st["n_cases"] == 6 and "regression" in st["tags"]
+    assert st["splits"]["dev"] == 6
+
+
+# -- v2: judge depth ---------------------------------------------------------------
+def test_pairwise_debiased():
+    from evals.judge import pairwise_judge, keyword_pairwise
+    deb = pairwise_judge(keyword_pairwise)
+    rubric = "- must mention: sev-1"
+    out = deb(rubric, "i", "SEV-1 confirmed", "nothing relevant")
+    assert out["winner"] == "a"
+    # swapped call inside is handled by debias wrapper
+    out2 = deb(rubric, "i", "nothing relevant", "SEV-1 confirmed")
+    assert out2["winner"] == "b"
+
+
+def test_ensemble_judge():
+    from evals.judge import ensemble_judge
+    j1 = lambda r, i, a, e: {"score": 1.0, "reason": "r1"}
+    j2 = lambda r, i, a, e: {"score": 0.0, "reason": "r2"}
+    out = ensemble_judge([j1, j2])("rubric", "in", "act", "exp")
+    assert out["score"] == 0.5 and out["judge"] == "ensemble"
+
+
+# -- v2: history + html --------------------------------------------------------------
+def test_history_record_trend(tmp_path):
+    from evals.history import record, load, trend
+    r = EvalRunner(lambda i, c: "yes")
+    res = r.run(ds([{"id": "a", "input": "q", "expected": "yes"}]))
+    p = tmp_path / "h.jsonl"
+    record(res, p)
+    rows = load(p, "t")
+    assert len(rows) == 1 and rows[0]["pass_rate"] == 1.0
+    assert "pass_rate_ci95" in rows[0]
+    t = trend(p, "t")
+    assert "runs recorded" in t
+
+
+def test_html_report():
+    from evals.html_report import render_html, render_compare_html
+    r = EvalRunner(lambda i, c: "yes")
+    res = r.run(ds([{"id": "a", "input": "q", "expected": "yes"},
+                    {"id": "b", "input": "q", "expected": "no"}]))
+    html = render_html(res)
+    assert "Eval report" in html and "pass_rate" in html and "<td" in html
+    diff = compare({"run_id": "x", "cases": {}, "summary": {}}, res)
+    ch = render_compare_html(diff)
+    assert "Regression compare" in ch
+
+
+def test_per_case_pass_threshold():
+    c = case(metric="trajectory",
+             expected=[{"tool": "a"}, {"tool": "b"}],
+             pass_threshold=0.6)
+    r = EvalRunner(lambda i, c: [{"tool": "a"}])
+    res = r.run(ds([{"id": "x", "input": "q",
+                     "expected": [{"tool": "a"}, {"tool": "b"}],
+                     "metric": "trajectory", "pass_threshold": 0.6}]))
+    row = res["results"][0]
+    assert 0.0 < row["score"] < 1.0 and row["passed"] is True

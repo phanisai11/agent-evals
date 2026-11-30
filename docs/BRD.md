@@ -1,86 +1,77 @@
-# BRD — Agent Evals
+# BRD — Agent Evals (v2)
 
 ## 1. Business problem
 
 Teams shipping LLM/agent systems cannot answer the question every AI
 interview and every production review asks: **"how do you know it still
-works?"** Prompt changes, model upgrades, and tool modifications silently
-regress quality. Existing options are fragmented — ad-hoc scripts, vendor
-studios, or nothing. The result:
+works?"** A first-pass eval script is not enough — real agent systems
+need measurement of *behavior* (tool trajectories, structured outputs,
+text quality), *statistics* (is a 2% delta real?), and *operations*
+(parallel runs, history, shareable reports).
 
-- **Silent regressions** — a prompt tweak drops answer quality; nobody
-  notices until users complain.
-- **No shared definition of "good"** — quality lives in people's heads,
-  not in versioned, runnable artifacts.
-- **No audit trail** — when a run fails, there's no trace of what the
-  system actually did.
+v1 proved the core loop. v2 addresses the gaps that separate a demo from
+a system an FDE would actually deploy:
+
+- **Agent behavior isn't scalar** — "did it call the right tools in the
+  right way?" needs trajectory metrics, not string matching.
+- **Small deltas lie** — pass-rate moves of ±1 case are noise without
+  confidence intervals and paired significance tests.
+- **Serial runs don't scale** — 500-case golden sets need parallelism.
+- **Results evaporate** — without history and reports, evals can't trend
+  or be reviewed.
 
 ## 2. Objectives
 
-- **BO-1**: Versioned eval datasets (JSON) decoupled from the system under
-  test — cases describe input/expected/metric, systems plug in via a
-  `solve(input, case)` callable.
-- **BO-2**: Deterministic metrics covering the common shapes — exact,
-  contains, regex, JSON subset, numeric tolerance, set overlap — plus an
-  LLM-as-judge seam for subjective quality.
-- **BO-3**: Regression baselines — snapshot a run, diff a later run,
-  surface score deltas, new failures, and improvements with a verdict.
-- **BO-4**: Per-case tracing — every run emits JSONL spans with latency,
-  inputs, actuals, scores for debugging and audit.
-- **BO-5**: CI-friendly CLI — `run` exits non-zero below a pass threshold;
-  `compare` exits non-zero on REGRESSION.
-- **BO-6**: Package as skill + plugin so eval runs are invocable via
-  commands in Devin sessions.
+- **BO-1**: Measure agent *trajectories* — tool-call precision/recall/F1
+  with order sensitivity — alongside output metrics (schema, text F1).
+- **BO-2**: Statistical honesty — Wilson CIs on pass rates, bootstrap CIs
+  on mean scores, McNemar paired test so regressions must be significant.
+- **BO-3**: Scale — parallel case execution, per-case timeouts that hold
+  under concurrency, result caching for repeat runs.
+- **BO-4**: Dataset engineering — dev/test splits, JSONL import, dataset
+  statistics.
+- **BO-5**: Judge robustness — ensemble judging and position-bias-debiased
+  pairwise comparison.
+- **BO-6**: Operations — append-only run history with trend sparklines,
+  self-contained HTML reports, richer CLI.
 
-## 3. Stakeholders
+## 3. Scope (delta from v1)
 
-| Stakeholder | Interest |
-|---|---|
-| ML/AI engineers | Regression safety before deploys |
-| Engineering managers | Objective quality gates, trend visibility |
-| FDE candidates (portfolio) | Evidence of eval-driven development |
+**Added**
+- Metrics: `schema` (required/types/values), `trajectory` (tool-call F1,
+  `ordered` tag), `f1` (token overlap)
+- `stats.py`: Wilson + bootstrap CIs, McNemar, `run_stats`,
+  `compare_stats`
+- `runner.py`: `workers` parallelism, future-based timeouts, input-hash
+  `cache`, `split` filter, `wall_ms`
+- `cases.py`: `split` field, `by_split`, `stats()`, JSONL loading
+- `judge.py`: `ensemble_judge`, `pairwise_template_judge`,
+  `pairwise_judge` (A/B swap debias), `keyword_pairwise`
+- `history.py`: JSONL run log + sparkline trend
+- `html_report.py`: self-contained HTML run + compare reports
+- CLI: `stats`, `history`, `--workers/--split/--history/--html/--stats`
+- 4th builtin dataset (`trajectory-demo`) exercising all new metrics
 
-## 4. Scope
+**Unchanged**: dataset schema core, 6 original metrics, judge seam,
+tracing, baseline/compare verdicts, CLI exit-code contract.
 
-**In scope**
-- Dataset schema + validation (duplicate IDs, metric check, judge rubric
-  requirement, `expect_error` negative tests)
-- 6 deterministic metrics + composite aggregation with per-tag breakdowns
-- LLM-as-judge seam (`rubric_judge` adapter + deterministic
-  `keyword_judge` for offline runs)
-- `EvalRunner`: timeouts (sub-second via `setitimer`), error capture,
-  `expect_error` semantics, tracing, tag filtering
-- Baseline snapshot/save/load + `compare` regression diff
-- Human-readable + JSON reports
-- CLI: `list`, `run`, `compare`
-- 3 builtin demo systems (triage classifier, math evaluator, judge demo)
-  + example datasets/baselines/traces
-- Devin packaging: SKILL.md, plugin, workflow, docs
+## 4. Success criteria
 
-**Out of scope**
-- Real LLM calls (judge seam accepts injected callable; keyword judge is
-  the offline default)
-- Distributed/parallel execution, result storage services
-- Dataset versioning beyond a `version` int
-- Statistical significance testing (means/deltas only)
+1. `run builtin:trajectory` → 4 cases, schema/trajectory/f1/ordered tags
+   all scored; partial trajectory → F1 0.857 (visible partial credit).
+2. `run --stats` → JSON includes `pass_rate_ci95`, `mean_score_ci95`.
+3. `compare` → includes `mcnemar` line with p-value + significance.
+4. `--workers 4` → parallel run, `wall_ms` recorded.
+5. Shared cache → second run serves `cached: true`, solve called once.
+6. `stats`/`history` commands → dataset stats + sparkline trend.
+7. `--html` → self-contained report files for run and compare.
+8. `pytest` → 48 tests green.
 
-## 5. Success criteria
-
-1. `python -m evals list` → 3 builtin datasets.
-2. `run builtin:triage|math|judge` → all pass_rate 1.0.
-3. `run examples/datasets/custom-math.json` → file-format datasets work.
-4. `run --baseline x.json` then `compare x.json builtin:triage` →
-   `NO_CHANGE` verdict, exit 0.
-5. A regressed solve produces `REGRESSION` verdict, exit 1 (test-covered).
-6. `--trace` emits valid JSONL spans (test-covered).
-7. `pytest tests/` → 31 tests green.
-8. All artifacts committed to a public GitHub repo.
-
-## 6. Risks
+## 5. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Judge nondeterminism | Judge is an injected seam; keyword judge gives deterministic offline behavior; rubric is versioned with the case |
-| Metric mismatch (score shapes) | All metrics normalize to [0,1]; `pass_threshold` configurable |
-| Timeout portability | `setitimer` used (sub-second); gracefully absent on non-Unix |
-| Baseline drift | Baseline stores dataset name+version; compare surfaces per-case deltas, not just aggregate |
+| Thread-unsafe solve functions | Documented; cache keyed per case; workers opt-in |
+| Abandoned timed-out threads | Futures timeout doesn't kill threads — bounded by case count; production would use process isolation |
+| McNemar on tiny datasets | Reported but verdict still uses score deltas; significance is advisory in text |
+| Bootstrap cost | 2000 iters × n cases — sub-second at demo scale; seeded for determinism |

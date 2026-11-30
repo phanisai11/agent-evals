@@ -1,0 +1,3 @@
+{"id": "t1", "input": {"task": "triage"}, "expected": [{"tool": "read_file", "args": {"path": "incident.txt"}}, {"tool": "text_stats", "args": {"text": "..."}}, {"tool": "calculator", "args": {"expr": "1+1"}}], "metric": "trajectory", "tags": ["regression", "ordered"], "split": "test"}
+{"id": "t2", "input": {"task": "research", "projection": "answer"}, "expected": {"required": ["status", "steps"], "types": {"status": "str", "steps": "int"}, "values": {"status": ["done"]}}, "metric": "schema", "split": "dev"}
+{"id": "t3", "input": {"task": "research", "projection": "answer.status"}, "expected": "done", "metric": "f1", "tags": ["text"], "split": "dev"}

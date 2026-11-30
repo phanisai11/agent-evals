@@ -1,6 +1,6 @@
 ---
 name: eval-author
-description: Author eval datasets and cases — metric selection, rubric writing, tag taxonomy, and expect_error negative tests. Use when creating or extending *.json eval datasets.
+description: Author eval datasets and cases — metric selection for agent outputs (trajectory/schema/f1/judge), split assignment, rubric writing, and expect_error negative tests. Use when creating or extending *.json/*.jsonl eval datasets.
 argument-hint: "<dataset-path-or-name>"
 allowed-tools:
   - read
@@ -18,38 +18,47 @@ triggers:
 ## Case schema
 
 ```json
-{"id": "unique-id", "input": <any>, "expected": <any>,
- "metric": "exact|contains|regex|json|numeric|set|judge|custom",
- "tags": ["regression", "edge", "severity"],
+{"id": "unique-id", "input": {...}, "expected": {...},
+ "metric": "exact|contains|regex|json|numeric|set|schema|trajectory|f1|judge|custom",
+ "tags": ["regression", "edge"], "split": "dev|test",
  "rubric": "- must mention: X\n- must not: Y",
  "timeout_s": 30, "expect_error": false}
 ```
 
 ## Metric selection guide
 
-| Output shape | Metric |
+| System output | Metric |
 |---|---|
-| exact string/label | `exact` |
-| answer must contain phrase | `contains` |
-| format pattern (IDs, severity codes) | `regex` |
-| structured object, partial match ok | `json` (dict subset) |
-| numbers with tolerance | `numeric` |
-| lists/sets of items | `set` (Jaccard) |
+| exact label/string | `exact` |
+| must contain phrase | `contains` |
+| format pattern | `regex` |
+| structured object, partial ok | `json` (subset) |
+| object shape/types/enums | `schema` |
+| agent tool-call sequence | `trajectory` (+`ordered` tag if order matters) |
+| free-text answer quality proxy | `f1` (token overlap vs reference) |
+| numbers | `numeric` (1% tol) |
+| item sets | `set` (Jaccard) |
 | subjective quality | `judge` + rubric |
-| failure is the correct outcome | `expect_error: true` |
+| failure is correct | `expect_error: true` |
 
-## Rubric writing (judge cases)
+## Authoring rules
 
-- Write checkable criteria only: `- must mention: <literal term>`,
-  `- must not: <literal term>`. keyword_judge does substring checks.
-- 2–5 criteria per rubric; ambiguous rubrics produce noisy scores.
-- Always include at least one `must not` guardrail criterion.
+- **Trajectory cases**: expected = `[{"tool": "...", "args": {...}}]`.
+  Include wrong-tool and missing-step cases, not just happy paths.
+- **Schema cases**: expected = `{"required": [...], "types": {...},
+  "values": {...}}` — keep specs minimal.
+- **Splits**: `dev` for iteration, `test` for the gate. Gate datasets
+  should be `test`-only.
+- **IDs** stable + descriptive; tags: `regression` (must always pass),
+  `edge`, domain tags.
+- **Rubrics**: literal `must mention:`/`must not:` lines only; 2–5
+  criteria; always ≥1 `must not`.
+- **expect_error**: only for genuine failure paths (bad input, unsafe op).
 
-## Rules
+## Verify
 
-- IDs unique, stable, descriptive (`tri-oom`, `m-pow`).
-- Tag every case: `regression` (must always pass), `edge`, domain tags.
-- `expected` must be minimal — for `json` metric it's a subset spec.
-- Validate: `python -m evals run <file>` must complete; then
-  `pytest tests -q`.
-- Bump dataset `version` when case semantics change.
+```bash
+PYTHONPATH=src python -m evals stats <file>     # inspect composition
+PYTHONPATH=src python -m evals run <file>      # must complete
+PYTHONPATH=src python -m pytest tests -q       # 48 green
+```
