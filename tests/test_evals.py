@@ -612,3 +612,92 @@ def test_compare_versions():
     assert cmp["pairwise"]["v1→v2"]["regressions"] >= 1
     txt = compare_versions_report(cmp)
     assert "version compare" in txt
+
+
+# -- v4: sessions / llm judges / budgets ------------------------------------------
+def test_session_eval():
+    from evals.demo_systems import session_dataset, session_solve
+    r = EvalRunner(session_solve)
+    res = r.run(session_dataset())
+    assert res["summary"]["pass_rate"] == 1.0
+    ses = [x for x in res["results"] if x["case_id"] == "ses-ok"][0]
+    assert len(ses["actual"]["turns"]) == 3
+    assert ses["actual"]["turn_scores"] == [1.0, 1.0, 1.0]
+    assert "2 prior" in ses["actual"]["turns"][2]["reply"]
+
+
+def test_session_partial_credit():
+    from evals.demo_systems import session_dataset, session_solve
+    r = EvalRunner(session_solve)
+    res = r.run(session_dataset(), tag="edge")
+    row = res["results"][0]
+    assert row["score"] == pytest.approx(0.5) and row["passed"] is True
+
+
+def test_session_solve_error_fails_case():
+    def boom(i, c):
+        if i.get("_turn") == 1:
+            raise RuntimeError("turn2 exploded")
+        return "ok"
+    d = ds([{"id": "s", "metric": "session",
+             "input": {"turns": [{"text": "a"}, {"text": "b"}]},
+             "expected": {"turns": [{"metric": "exact", "expected": "ok"},
+                                    {"metric": "exact", "expected": "ok"}]}}])
+    res = EvalRunner(boom).run(d)
+    row = res["results"][0]
+    assert row["passed"] is False and "turn 1" in row["error"]
+
+
+def test_parse_grade():
+    from evals.llm_judges import parse_grade
+    assert parse_grade('{"score": 0.8, "reason": "good"}')["score"] == 0.8
+    assert parse_grade('{"winner": "a", "reason": "better"}')["winner"] == "a"
+    assert parse_grade("no json here")["score"] == 0.0
+    assert parse_grade('{"score": 1.7}')["score"] == 1.0
+    assert parse_grade('{"winner": "c"}')["winner"] == "tie"
+
+
+def test_mock_llm_judge():
+    from evals.llm_judges import mock_llm_judge
+    j = mock_llm_judge([{"score": 0.9, "reason": "canned"}])
+    out = j("rubric", "in", "actual", "exp")
+    assert out["score"] == 0.9 and "canned" in out["reason"]
+
+
+def test_openai_adapter_shape(monkeypatch):
+    import evals.llm_judges as lj
+    captured = {}
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            return json.dumps({"choices": [{"message": {
+                "content": '{"score": 0.7, "reason": "ok"}'}}]}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        captured["url"] = req.full_url
+        captured["body"] = json.loads(req.data)
+        return FakeResp()
+
+    monkeypatch.setattr(lj.urllib.request, "urlopen", fake_urlopen)
+    pj, pw = lj.openai_compatible_judge(
+        "http://localhost:11434/v1", api_key="k", model="m")
+    out = pj("rubric", "i", "a", "e")
+    assert out["score"] == 0.7
+    assert captured["url"].endswith("/chat/completions")
+    assert captured["body"]["model"] == "m"
+
+
+def test_budgets():
+    from evals.budgets import budget_report, check_budgets
+    run = {"wall_ms": 5000, "summary": {"pass_rate": 0.9},
+           "results": [{"latency_ms": 10}, {"latency_ms": 900}]}
+    ok = check_budgets(run)
+    assert ok["ok"] is True
+    bad = check_budgets(run, max_wall_ms=1000,
+                        max_case_latency_ms=500, min_pass_rate=0.95)
+    assert bad["ok"] is False and len(bad["violations"]) == 3
+    assert "VIOLATED" in budget_report(bad)

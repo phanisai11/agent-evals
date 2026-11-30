@@ -40,6 +40,13 @@ PYTHONPATH=src python -m pytest tests -q   # 48 tests
   compare with CIs and best-label detection (prompt/model A/B).
 - **Prompt registry** — immutable prompt versions + `compare_versions`
   with pairwise McNemar significance.
+- **Real LLM judges** — `llm_judges.py`: Anthropic Messages API +
+  any OpenAI-compatible endpoint (OpenAI/Azure/LiteLLM/Ollama/vLLM/
+  Bedrock proxy), stdlib HTTP, env keys, robust grade parsing.
+- **Multi-turn sessions** — `session` metric: per-turn specs reuse all
+  metrics, `_history` context carry, partial credit.
+- **Budget gates** — `--max-wall-ms`, `--max-case-latency-ms`,
+  `--max-mean-latency-ms`, `--min-pass-rate` fail runs on SLO breach.
 - **Dataset flywheel** — `mine` promotes failed/low-scoring cases into
   new `mined`-tagged datasets with provenance.
 - **History** — append-only run log + ASCII trend sparkline.

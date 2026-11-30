@@ -1,4 +1,4 @@
-# TDD — Agent Evals (v3)
+# TDD — Agent Evals (v4)
 
 ## 1. Test strategy
 
@@ -152,4 +152,30 @@ dataset stats, history trend, HTML reports — on top of all v1 coverage.
 | TC-P1 | registry register/versions/get | latest-by-ts resolution |
 | TC-P2 | compare_versions good vs bad | best=v1, pairwise regressions ≥1, report renders |
 
-**Total: 59 tests.**
+**v3 subtotal: 59. v4 adds 7 → 66 total.**
+
+
+## 6. v4 test cases
+
+### TC-LLM: LLM judge adapters
+| ID | Scenario | Expected |
+|---|---|---|
+| TC-LLM1 | parse_grade JSON score | clamped 0..1, reason captured |
+| TC-LLM2 | parse_grade winner/tie/invalid | winner normalized; bad → tie; no-json → 0 |
+| TC-LLM3 | mock_llm_judge canned | returns queued response |
+| TC-LLM4 | openai_compatible_judge (mocked urlopen) | correct URL/payload/model; parses score |
+
+### TC-SESS: Sessions
+| ID | Scenario | Expected |
+|---|---|---|
+| TC-SESS1 | 3-turn session, all specs pass | pass_rate 1.0, turn_scores=[1,1,1], history carried |
+| TC-SESS2 | partial turn failure w/ threshold | score=0.5, passed via pass_threshold |
+| TC-SESS3 | solve raises on turn 1 | case fails, error "turn 1: ..." |
+
+### TC-B: Budgets
+| ID | Scenario | Expected |
+|---|---|---|
+| TC-B1 | within limits | ok=True |
+| TC-B2 | wall+case-latency+pass-rate violated | 3 violations, report renders |
+
+**Total: 66 tests.**

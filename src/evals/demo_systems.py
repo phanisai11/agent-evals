@@ -182,3 +182,41 @@ def projection_solve(inp: Any, case=None):
         return cur
     return out["trajectory"] if case and case.metric == "trajectory" \
         else out
+
+
+# -- system under test: multi-turn session agent -------------------------------
+
+def session_solve(inp: Any, case=None):
+    """Stateful-ish demo agent: echoes turn index + history length so
+    session evals can verify context carried across turns."""
+    if isinstance(inp, dict):
+        t = inp.get("_turn", 0)
+        hist = inp.get("_history", [])
+        user = inp.get("text", inp.get("task", ""))
+        return {"reply": f"turn{t}: saw {len(hist)} prior turns, "
+                         f"user said '{user}'"}
+    return {"reply": "no input"}
+
+
+def session_dataset() -> Dataset:
+    return Dataset(name="session-demo", version=1, cases=[
+        EvalCase.from_dict({
+            "id": "ses-ok", "metric": "session",
+            "input": {"turns": [{"text": "what is sev-1?"},
+                                {"text": "and the fix?"},
+                                {"text": "thanks"}]},
+            "expected": {"turns": [
+                {"metric": "contains", "expected": "turn0"},
+                {"metric": "contains", "expected": "turn1"},
+                {"metric": "contains", "expected": "2 prior"},
+            ]},
+            "tags": ["regression", "multiturn"]}),
+        EvalCase.from_dict({
+            "id": "ses-partial", "metric": "session",
+            "input": {"turns": [{"text": "a"}, {"text": "b"}]},
+            "expected": {"turns": [
+                {"metric": "contains", "expected": "turn0"},
+                {"metric": "contains", "expected": "WRONG"},
+            ]},
+            "tags": ["edge", "multiturn"], "pass_threshold": 0.4}),
+    ])

@@ -1,4 +1,4 @@
-# Discovery — Agent Evals (v3)
+# Discovery — Agent Evals (v4)
 
 ## Data flow
 
@@ -73,6 +73,9 @@ dataset.json/.jsonl ──► Dataset.load ──► validate_dataset
 | `experiments.py` | `ExperimentStore` — named run groups, multi-run compare with CIs |
 | `prompts.py` | `PromptRegistry` (immutable versions) + `compare_versions` A/B |
 | `mining.py` | `mine_from_dataset_run` → `mined` candidates + `export_candidates` |
+| `llm_judges.py` | real judge backends: `openai_compatible_judge` (any /chat/completions), `anthropic_judge`, `parse_grade`, `mock_llm_judge` |
+| `budgets.py` | `check_budgets` — wall/case/mean-latency + min-pass-rate gates |
+| `runner._run_session` | `session` metric — multi-turn evals with `_history` carry |
 
 ## v3 invariants
 
@@ -81,3 +84,7 @@ dataset.json/.jsonl ──► Dataset.load ──► validate_dataset
 10. Kappa < 0.6 = UNCALIBRATED judge — do not gate on it.
 11. Mined cases keep original spec + `mined_from` provenance, split=dev.
 12. Experiment runs snapshot the full case map for later diffing.
+13. Session cases score per-turn via `expected.turns[]` specs; solve gets
+    `{_turn, _history}` enrichment — keep solve() side-effect free per turn.
+14. LLM judges return normalized {score,reason}/{winner,reason}; never
+    log API keys — they come from args/env only.

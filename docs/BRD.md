@@ -1,4 +1,4 @@
-# BRD — Agent Evals (v2)
+# BRD — Agent Evals (v4)
 
 ## 1. Business problem
 
@@ -66,6 +66,15 @@ a system an FDE would actually deploy:
 - `prompts.py` — versioned prompt registry + A/B `compare_versions`
 - `mining.py` — failed/low-scoring cases → `mined` dataset candidates
 - CLI: `online`, `calibrate`, `mine`, `exp` subcommands
+
+**v4 added**
+- `llm_judges.py` — real Anthropic + OpenAI-compatible judge adapters
+  (stdlib HTTP, env keys, parse_grade normalization, mock judge)
+- Multi-turn `session` metric — per-turn specs reuse all metrics,
+  `_history` context carry, partial credit
+- `budgets.py` + CLI flags — wall/case/mean-latency + min-pass-rate gates
+- `--judge keyword|mock` backend selection
+- 5th builtin dataset (`session-demo`); 66 tests
 
 **Unchanged**: dataset schema core, metrics, judge seam, tracing,
 baseline/compare verdicts, CLI exit-code contract.

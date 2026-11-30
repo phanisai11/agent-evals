@@ -10,8 +10,9 @@ from .annotations import calibrate, consensus_labels, labels_from_run, \
     load_labels
 from .cases import Dataset
 from .demo_systems import (judge_demo_dataset, math_dataset, math_solve,
-                           projection_solve, trajectory_dataset,
-                           triage_dataset, triage_solve)
+                           projection_solve, session_dataset, session_solve,
+                           trajectory_dataset, triage_dataset,
+                           triage_solve)
 from .experiments import ExperimentStore
 from .html_report import render_compare_html, render_html
 from .history import record as hist_record, trend as hist_trend
@@ -32,10 +33,12 @@ _BUILTIN = {
                             "resolved; root cause was a bad deploy, fix "
                             "verified."}),
     "trajectory": (trajectory_dataset, projection_solve),
+    "session": (session_dataset, session_solve),
 }
 
 _NAME2KEY = {"triage-demo": "triage", "math-demo": "math",
-             "judge-demo": "judge", "trajectory-demo": "trajectory"}
+             "judge-demo": "judge", "trajectory-demo": "trajectory",
+             "session-demo": "session"}
 
 
 def _load_dataset(spec: str) -> tuple[Dataset, object]:
@@ -85,6 +88,17 @@ def main(argv=None) -> int:
     r.add_argument("--pass-threshold", type=float, default=1.0)
     r.add_argument("--stats", action="store_true",
                    help="include CIs in JSON output")
+    r.add_argument("--max-wall-ms", type=float,
+                   help="budget: fail if run wall time exceeds")
+    r.add_argument("--max-case-latency-ms", type=float,
+                   help="budget: fail if any case exceeds")
+    r.add_argument("--max-mean-latency-ms", type=float,
+                   help="budget: fail if mean case latency exceeds")
+    r.add_argument("--min-pass-rate", type=float,
+                   help="budget: fail if pass_rate below")
+    r.add_argument("--judge", choices=["keyword", "mock"],
+                   default="keyword",
+                   help="judge backend for judge-metric cases")
 
     c = sub.add_parser("compare", help="diff a run vs a saved baseline")
     c.add_argument("baseline", type=Path)
@@ -262,7 +276,11 @@ def main(argv=None) -> int:
 
     if args.cmd == "run":
         tracer = Tracer()
-        runner = EvalRunner(solve, tracer=tracer,
+        judge = keyword_judge
+        if args.judge == "mock":
+            from .llm_judges import mock_llm_judge
+            judge = mock_llm_judge()
+        runner = EvalRunner(solve, judge=judge, tracer=tracer,
                             pass_threshold=args.pass_threshold,
                             workers=args.workers)
         result = runner.run(ds, tag=args.tag, split=args.split)
@@ -277,8 +295,20 @@ def main(argv=None) -> int:
             save_baseline(result, args.baseline)
         if args.history:
             hist_record(result, args.history)
+        # budget gates
+        from .budgets import budget_report, check_budgets
+        bcheck = check_budgets(
+            result, max_wall_ms=args.max_wall_ms,
+            max_case_latency_ms=args.max_case_latency_ms,
+            max_mean_latency_ms=args.max_mean_latency_ms,
+            min_pass_rate=args.min_pass_rate)
+        result["budget"] = bcheck
         _emit(result, args, args.html)
-        return 0 if result["summary"]["pass_rate"] >= args.pass_threshold else 1
+        if not args.json:
+            print(budget_report(bcheck))
+        ok = (result["summary"]["pass_rate"] >= args.pass_threshold
+              and bcheck["ok"])
+        return 0 if ok else 1
 
     # compare
     baseline = load_baseline(args.baseline)

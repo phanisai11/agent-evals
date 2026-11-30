@@ -24,6 +24,10 @@ Package lives in `src/evals`; always `PYTHONPATH=src`.
 PYTHONPATH=src python -m evals list                          # builtin datasets
 PYTHONPATH=src python -m evals run builtin:<name>            # triage|math|judge|trajectory
 PYTHONPATH=src python -m evals run <path.json|.jsonl>        # file dataset
+# v4 additions
+PYTHONPATH=src python -m evals run <ds> --judge mock            # canned LLM judge
+PYTHONPATH=src python -m evals run <ds> --max-wall-ms 5000 \
+    --max-case-latency-ms 2000 --min-pass-rate 0.9   # SLO gates
 PYTHONPATH=src python -m evals run <ds> --tag T --split test --workers 8
 PYTHONPATH=src python -m evals run <ds> --stats              # adds CIs to JSON
 PYTHONPATH=src python -m evals run <ds> --baseline b.json --trace t.jsonl \
@@ -39,7 +43,7 @@ PYTHONPATH=src python -m evals mine <dataset> --out mined.jsonl   # failures→c
 PYTHONPATH=src python -m evals exp create NAME <dataset> --version N --config '{}'
 PYTHONPATH=src python -m evals exp record NAME run.json --label v2
 PYTHONPATH=src python -m evals exp compare NAME                  # A/B table
-PYTHONPATH=src python -m pytest tests -q                     # 59 tests
+PYTHONPATH=src python -m pytest tests -q                     # 66 tests
 ```
 
 ## Dataset format
@@ -52,7 +56,8 @@ PYTHONPATH=src python -m pytest tests -q                     # 59 tests
    "rubric": "- must mention: sev-1\n- must not: guess"}]}
 ```
 
-- `metric`: `exact|contains|regex|json|numeric|set|schema|trajectory|f1|judge|custom`
+- `metric`: `exact|contains|regex|json|numeric|set|schema|trajectory|f1|judge|custom|session`
+- `session`: `input={"turns":[...]}`, `expected={"turns":[{metric,expected}...]}` — per-turn scoring with `_history` carry
 - `pass_threshold`: optional per-case override (partial-credit metrics)
 - `trajectory`: expected/actual = tool-call lists `[{"tool","args"}]`;
   tag `ordered` for positional sensitivity; score = call F1.
@@ -79,4 +84,4 @@ PYTHONPATH=src python -m pytest tests -q                     # 59 tests
 - For agent systems, write `trajectory` cases — output-only metrics miss
   wrong-tool/wrong-order failures.
 - Rubric judges need literal `must mention:`/`must not:` criteria.
-- After changes: `pytest tests -q` (59 tests) must stay green.
+- After changes: `pytest tests -q` (66 tests) must stay green.

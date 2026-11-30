@@ -78,6 +78,22 @@ class EvalRunner:
             self.cache[key] = (actual, error, False)
 
         score, judge_reason = 0.0, None
+        if case.metric == "session":
+            score, actual, error, judge_reason = self._run_session(
+                case, span)
+            threshold = (case.pass_threshold
+                         if case.pass_threshold is not None
+                         else self.pass_threshold)
+            passed = error is None and score >= threshold
+            span.finish(actual=actual, score=score, passed=passed,
+                        error=error)
+            return {
+                "case_id": case.id, "score": round(score, 4),
+                "passed": passed, "actual": actual, "error": error,
+                "latency_ms": span.latency_ms, "tags": case.tags,
+                "split": case.split, "cached": cached,
+                "judge_reason": judge_reason,
+            }
         if case.expect_error:
             score = 1.0 if error is not None else 0.0
             passed = error is not None
@@ -109,6 +125,68 @@ class EvalRunner:
             "split": case.split, "cached": cached,
             "judge_reason": judge_reason,
         }
+
+    # -- multi-turn sessions -------------------------------------------------
+    def _run_session(self, case: EvalCase, span) -> tuple:
+        """Session eval: input={"turns":[{...}, ...]}, expected={"turns":[
+        {"metric": ..., "expected": ...}, ...]}.
+
+        solve() is called once per turn with input enriched by
+        {"_turn": i, "_history": [{turn,input,output}, ...]} so stateful
+        systems can carry context. Score = mean of per-turn scores.
+        """
+        turns = case.input.get("turns", [])
+        specs = (case.expected or {}).get("turns", [])
+        history = []
+        turn_scores = []
+        outputs = []
+        error = None
+        import dataclasses
+        for i, turn in enumerate(turns):
+            sub_input = {**(turn if isinstance(turn, dict) else
+                            {"text": turn}),
+                         "_turn": i, "_history": list(history)}
+            sub_case = dataclasses.replace(case, input=sub_input,
+                                           expected=(specs[i] if i < len(
+                                               specs) else None))
+            try:
+                out = self.solve(sub_input, sub_case)
+            except Exception as e:  # noqa: BLE001
+                error = f"turn {i}: {type(e).__name__}: {e}"
+                break
+            history.append({"turn": i, "input": sub_input,
+                            "output": out})
+            outputs.append(out)
+            # per-turn scoring when a spec exists
+            if i < len(specs) and specs[i]:
+                spec = specs[i]
+                metric = spec.get("metric", case.metric)
+                exp = spec.get("expected", spec.get("value"))
+                if metric == "judge":
+                    j = self.judge(spec.get("rubric") or case.rubric or "",
+                                   sub_input, out, exp)
+                    turn_scores.append(float(j.get("score", 0.0)))
+                else:
+                    try:
+                        turn_scores.append(score_case(
+                            dataclasses.replace(sub_case, metric=metric,
+                                                expected=exp), out))
+                    except Exception:  # noqa: BLE001
+                        turn_scores.append(0.0)
+        if error:
+            return 0.0, {"turns": outputs, "history": history}, error, None
+        if not turn_scores:
+            # no per-turn specs — treat session as exact on final output
+            final = outputs[-1] if outputs else None
+            try:
+                sc = score_case(dataclasses.replace(
+                    case, metric="exact", expected=case.expected), final)
+            except Exception:  # noqa: BLE001
+                sc = 0.0
+            return sc, {"turns": outputs, "history": history}, None, None
+        return (sum(turn_scores) / len(turn_scores),
+                {"turns": outputs, "turn_scores": turn_scores,
+                 "history": history}, None, None)
 
     # -- dataset ---------------------------------------------------------------
     def run(self, dataset: Dataset, tag: Optional[str] = None,

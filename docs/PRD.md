@@ -1,4 +1,4 @@
-# PRD — Agent Evals (v3)
+# PRD — Agent Evals (v4)
 
 v3 aligns the harness with production eval platforms (LangSmith, Braintrust,
 MLflow, AWS calibrated-agent-evaluation, Arize): offline experiments,
@@ -109,7 +109,35 @@ JSONL. Verified: a 0.857 trajectory case auto-promoted.
 - **NFR-8 Determinism**: sampling seeded; bootstrap seeded; version
   "latest" resolved by timestamp.
 
-## 6. Production mapping (updated)
+## 6. v4 modules
+
+### 6.1 `llm_judges.py` — real judge backends (stdlib HTTP)
+- `openai_compatible_judge(base_url, api_key, model, template)` — any
+  `/chat/completions` endpoint: OpenAI, Azure, LiteLLM, Ollama, vLLM,
+  Bedrock proxies. Returns `(pointwise, pairwise)` judge callables.
+- `anthropic_judge(api_key, model, ...)` — Anthropic Messages API.
+- `parse_grade(text)` — robust JSON extraction: `{score,reason}` /
+  `{winner,reason}`, clamped, unparseable → score 0 with raw capture.
+- `mock_llm_judge(responses)` — canned-response judge for offline tests.
+- Keys via args/env (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) — never
+  hardcoded; 60s timeout on all calls.
+
+### 6.2 Multi-turn sessions (`runner._run_session`)
+- `metric: "session"` + `input: {"turns": [...]}` +
+  `expected: {"turns": [{"metric","expected"}, ...]}`.
+- solve() called per turn with `{_turn, _history}` enrichment — stateful
+  context carried; per-turn specs reuse ALL metrics incl. judge.
+- Score = mean of turn scores; mid-session solve error fails the case
+  with `turn N:` prefix. Partial credit via `pass_threshold`.
+
+### 6.3 `budgets.py` — run gates
+`check_budgets(run, max_wall_ms, max_case_latency_ms,
+max_mean_latency_ms, min_pass_rate)` → violations list; CLI flags
+`--max-wall-ms --max-case-latency-ms --max-mean-latency-ms
+--min-pass-rate` — violations fail the run (exit 1) alongside
+pass_threshold. `--judge keyword|mock` selects judge backend.
+
+## 7. Production mapping (updated)
 
 | Component | Production equivalent |
 |---|---|
@@ -120,3 +148,6 @@ JSONL. Verified: a 0.857 trajectory case auto-promoted.
 | `mining` | "add production trace to dataset" flywheel |
 | `prompts` | LangSmith prompt hub / Braintrust versions |
 | `compare_versions` | prompt A/B with significance (McNemar) |
+| `llm_judges` | real judge calls: Anthropic API, OpenAI-compatible endpoints (LiteLLM/Ollama/vLLM/Bedrock proxy) |
+| `session` metric | multi-turn thread evals (LangSmith threads) |
+| `budgets` | SLO gates: latency/cost/pass-rate floors on every run |

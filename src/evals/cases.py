@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 VALID_METRICS = {"exact", "contains", "regex", "json", "numeric",
-                 "set", "schema", "trajectory", "f1", "judge", "custom"}
+                 "set", "schema", "trajectory", "f1", "judge", "custom",
+                 "session"}
 VALID_SPLITS = {"dev", "test"}
 
 
@@ -124,6 +125,10 @@ def validate_dataset(ds: Dataset) -> list[str]:
             problems.append(f"{c.id}: schema metric expects a dict spec")
         if c.split not in VALID_SPLITS:
             problems.append(f"{c.id}: invalid split '{c.split}'")
+        if c.metric == "session" and not (
+                isinstance(c.input, dict) and c.input.get("turns")):
+            problems.append(f"{c.id}: session metric requires "
+                            "input.turns[]")
         if c.input is None and not c.expect_error:
             problems.append(f"{c.id}: missing input")
     return problems
