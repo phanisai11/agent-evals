@@ -1,0 +1,9 @@
+{
+  "name": "math-demo",
+  "version": 1,
+  "cases": [
+    {"id": "x1", "input": "6*7", "expected": 42, "metric": "numeric"},
+    {"id": "x2", "input": "sqrt unsafe", "expected": null, "expect_error": true, "tags": ["edge"]},
+    {"id": "x3", "input": "100-58", "expected": 42, "metric": "numeric", "tags": ["regression"]}
+  ]
+}

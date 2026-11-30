@@ -1,0 +1,35 @@
+{
+  "dataset": "math-demo",
+  "dataset_version": 1,
+  "run_id": "7e004b4ebbac",
+  "cases": {
+    "m-add": {
+      "score": 1.0,
+      "passed": true
+    },
+    "m-pow": {
+      "score": 1.0,
+      "passed": true
+    },
+    "m-neg": {
+      "score": 1.0,
+      "passed": true
+    },
+    "m-bad": {
+      "score": 1.0,
+      "passed": true
+    },
+    "m-div": {
+      "score": 1.0,
+      "passed": true
+    }
+  },
+  "summary": {
+    "n": 5,
+    "mean_score": 1.0,
+    "pass_rate": 1.0,
+    "by_tag": {
+      "edge": 1.0
+    }
+  }
+}

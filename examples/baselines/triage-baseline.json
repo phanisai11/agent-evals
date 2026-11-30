@@ -1,0 +1,42 @@
+{
+  "dataset": "triage-demo",
+  "dataset_version": 1,
+  "run_id": "a234fcfd9290",
+  "cases": {
+    "tri-oom": {
+      "score": 1.0,
+      "passed": true
+    },
+    "tri-deadlock": {
+      "score": 1.0,
+      "passed": true
+    },
+    "tri-panic": {
+      "score": 1.0,
+      "passed": true
+    },
+    "tri-503": {
+      "score": 1.0,
+      "passed": true
+    },
+    "tri-clean": {
+      "score": 1.0,
+      "passed": true
+    },
+    "tri-sev": {
+      "score": 1.0,
+      "passed": true
+    }
+  },
+  "summary": {
+    "n": 6,
+    "mean_score": 1.0,
+    "pass_rate": 1.0,
+    "by_tag": {
+      "clean": 1.0,
+      "edge": 1.0,
+      "regression": 1.0,
+      "severity": 1.0
+    }
+  }
+}
