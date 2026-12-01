@@ -47,7 +47,7 @@ dataset.json/.jsonl ──► Dataset.load ──► validate_dataset
    dataset name+version for drift detection.
 6. Cache key = `(case.id, sha256(input))` — safe for deterministic solves
    only; bypass cache for nondeterministic systems.
-7. `pytest tests -q` → 48 tests must stay green.
+7. `pytest tests -q` → 72 tests must stay green.
 
 ## Debugging anomalies
 

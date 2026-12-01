@@ -8,11 +8,11 @@ diff verdicts. Pure stdlib, fully offline.
 
 ```bash
 PYTHONPATH=src python -m evals list
-PYTHONPATH=src python -m evals run builtin:triage
+PYTHONPATH=src python -m evals run triage        # bare name or builtin:name
 PYTHONPATH=src python -m evals run builtin:math
 PYTHONPATH=src python -m evals run builtin:judge
 PYTHONPATH=src python -m evals run examples/datasets/custom-math.json
-PYTHONPATH=src python -m pytest tests -q   # 48 tests
+PYTHONPATH=src python -m pytest tests -q   # 72 tests
 ```
 
 ## Features

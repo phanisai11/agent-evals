@@ -2,7 +2,7 @@
 
 ## 1. Test strategy
 
-- **Framework**: pytest, 48 tests, pure stdlib
+- **Framework**: pytest, 72 tests, pure stdlib
 - **Layers**: unit (metrics incl. schema/trajectory/f1, judge incl.
   pairwise/ensemble, stats, history, html) + integration (runner
   workers/cache/splits/timeouts, CLI-path datasets)

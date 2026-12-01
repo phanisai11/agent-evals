@@ -89,7 +89,7 @@ baseline/compare verdicts, CLI exit-code contract.
 5. Shared cache → second run serves `cached: true`, solve called once.
 6. `stats`/`history` commands → dataset stats + sparkline trend.
 7. `--html` → self-contained report files for run and compare.
-8. `pytest` → 48 tests green.
+8. `pytest` → 72 tests green.
 
 ## 5. Risks
 

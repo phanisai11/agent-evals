@@ -43,11 +43,13 @@ _NAME2KEY = {"triage-demo": "triage", "math-demo": "math",
 
 
 def _load_dataset(spec: str) -> tuple[Dataset, object]:
-    """'builtin:name' or a path to dataset JSON/JSONL + matching solve."""
-    if spec.startswith("builtin:"):
-        name = spec.split(":", 1)[1]
+    """'name', 'builtin:name', or a path to dataset JSON/JSONL."""
+    name = spec.split(":", 1)[1] if spec.startswith("builtin:") else spec
+    if name in _BUILTIN:
         ds_fn, solve = _BUILTIN[name]
         return ds_fn(), solve
+    if spec.startswith("builtin:"):
+        raise KeyError(f"unknown builtin dataset: {name}")
     path = Path(spec)
     ds = Dataset.load(path)
     key = ds.name if ds.name in _BUILTIN else _NAME2KEY.get(ds.name)
